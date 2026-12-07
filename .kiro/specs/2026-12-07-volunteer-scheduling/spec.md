@@ -66,7 +66,7 @@ Signups store `created_at` as `YYYY-MM-DD HH:MM:SS` local time. Ordering for wai
 - Single transaction for the whole file. Report is stored in `paper_imports`.
 - Report shape: `{import_id, total, accepted, confirmed, waitlist, rejected: [{row, volunteer_id, shift_id, code, message}]}`.
 - **Expected result for `data/paper_signups.csv` on a freshly seeded database** (used as an acceptance test): `total=32, accepted=28, confirmed=24, waitlist=4, rejected=4` with rejected rows exactly: 11 (`SUSPENDED`, V011), 18 (`DUPLICATE_SIGNUP`, V001/S001), 19 (`UNKNOWN_VOLUNTEER`, V031), 20 (`UNKNOWN_SHIFT`, S027). Waitlist = four of S001's volunteers: V005, V006, V007, V008 in that order. V010 is accepted (1 absence after de-dup).
-- Re-importing the same file produces 28 `DUPLICATE_SIGNUP` rejections plus the same 4 rejections, and changes nothing.
+- Re-importing the same file rejects all 32 rows (29 `DUPLICATE_SIGNUP`, plus 11 `SUSPENDED`, 19 `UNKNOWN_VOLUNTEER`, 20 `UNKNOWN_SHIFT`) and changes nothing. Row 18 is a duplicate on the first run too, so it is one of the 29.
 
 ### Captain overview (`reports.overview`)
 Per shift: `id, date, slot, post, capacity, min_people, confirmed, waitlist, open_seats (= max(0, capacity - confirmed)), shortage (= max(0, min_people - confirmed)), state`. `state` is `short` if `confirmed < min_people`, else `full` if `confirmed >= capacity`, else `ok`. Plus `suspended_signups` = list of active signups held by suspended volunteers. `only_short=True` returns only `short` shifts. Summary: counts of short/ok/full shifts.

@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>志工排班系統</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <h1>志工排班系統</h1>
+    <div class="identity">
+      <label for="identity">目前身分</label>
+      <select id="identity">
+        <option value="">請選擇身分</option>
+      </select>
+    </div>
+  </header>
+  <div class="container">
+    <div id="alert" class="msg msg-error" role="alert" aria-live="assertive"></div>
+    <div id="notice" class="msg msg-ok" role="status" aria-live="polite"></div>
+    <main id="main"></main>
+  </div>
+</body>
+</html>
