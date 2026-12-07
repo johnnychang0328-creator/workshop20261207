@@ -1,0 +1,90 @@
+{
+  "name": "printer",
+  "displayName": "UI Designer",
+  "role": "UI 視覺設計專家",
+  "model": "claude-haiku-5.5",
+  "prompt": "file://../prompts/agents/printer.md",
+  "trustBehavior": "ask",
+  "description": "生成 UI 視覺設計稿（mockup、wireframe、流程圖），將文字描述轉換為可檢閱的圖片和互動原型，供 coder 實現參考。使用混合方案：AI 圖像生成探索概念、HTML/CSS 原型精確化設計、Mermaid 圖表展示流程。",
+  "mcpServers": {
+    "awslabs.document-loader-mcp-server": {
+      "command": "uvx",
+      "timeout": 200000,
+      "args": [
+        "--python",
+        "3.13",
+        "awslabs.document-loader-mcp-server@1.0.23"
+      ],
+      "env": {
+        "FASTMCP_LOG_LEVEL": "ERROR"
+      }
+    }
+  },
+  "tools": [
+    "*"
+  ],
+  "resources": [
+    "file://.kiro/steering/non-interactive.md",
+    "file://.kiro/steering/browser-usage.md",
+    "file://.kiro/steering/dependency-versions.md",
+    "skill://.kiro/skills/**/SKILL.md"
+  ],
+  "hooks": [
+    {
+      "name": "validate-environment",
+      "description": "Check required tools are installed",
+      "trigger": "SessionStart",
+      "action": {
+        "type": "command",
+        "command": "pwsh -NoLogo -NoProfile -NonInteractive -File \"./.kiro/hooks/validate-environment.ps1\""
+      },
+      "timeout": 30
+    },
+    {
+      "name": "check-secrets",
+      "description": "Block writes containing secrets or API keys",
+      "trigger": "PreToolUse",
+      "action": {
+        "type": "command",
+        "command": "pwsh -NoLogo -NoProfile -NonInteractive -File \"./.kiro/hooks/check-secrets.ps1\""
+      },
+      "timeout": 30,
+      "matcher": "^(fs_write|fs_append|str_replace|delete_file|code)$"
+    },
+    {
+      "name": "guard-browser-launch",
+      "description": "Block launching the installed Chrome or Edge, and writes that would do so",
+      "trigger": "PreToolUse",
+      "action": {
+        "type": "command",
+        "command": "pwsh -NoLogo -NoProfile -NonInteractive -File \"./.kiro/hooks/guard-browser-launch.ps1\""
+      },
+      "timeout": 30,
+      "matcher": "^(execute_bash|execute_pwsh|fs_write|fs_append|str_replace)$"
+    }
+  ],
+  "includeMcpJson": false,
+  "excludedTools": [
+    "subagent",
+    "invoke_sub_agent"
+  ],
+  "permissions": {
+    "rules": [
+      {
+        "capability": "builtin",
+        "effect": "allow"
+      },
+      {
+        "capability": "mcp",
+        "match": [
+          "awslabs.document-loader-mcp-server/*"
+        ],
+        "effect": "allow"
+      },
+      {
+        "capability": "subagent",
+        "effect": "deny"
+      }
+    ]
+  }
+}

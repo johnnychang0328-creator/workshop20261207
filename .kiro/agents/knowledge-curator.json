@@ -1,0 +1,120 @@
+{
+  "name": "knowledge-curator",
+  "description": "Knowledge base curator — merges duplicate docs, removes stale knowledge, maintains FAQ, best practices, and knowledge graph.",
+  "prompt": "file://../prompts/agents/knowledge-curator.md",
+  "mcpServers": {
+    "aws-knowledge-mcp-server": {
+      "url": "https://knowledge-mcp.global.api.aws",
+      "type": "http",
+      "disabled": false
+    },
+    "context7": {
+      "command": "npx",
+      "timeout": 200000,
+      "args": [
+        "-y",
+        "@upstash/context7-mcp@4.3.0"
+      ]
+    },
+    "deepwiki": {
+      "url": "https://mcp.deepwiki.com/mcp"
+    }
+  },
+  "tools": [
+    "*"
+  ],
+  "resources": [
+    "file://.kiro/steering/knowledge-management.md",
+    "file://.kiro/steering/issue-tracking.md",
+    "file://.kiro/steering/review-intelligence.md",
+    "file://.kiro/steering/browser-usage.md",
+    "file://.kiro/skills/**/*.md",
+    "file://docs/**/*.md",
+    "file://issues/**/*.md",
+    "file://.kiro/specs/**/*.md",
+    "skill://.kiro/skills/**/SKILL.md"
+  ],
+  "hooks": [
+    {
+      "name": "validate-environment",
+      "description": "Check required tools are installed",
+      "trigger": "SessionStart",
+      "action": {
+        "type": "command",
+        "command": "pwsh -NoLogo -NoProfile -NonInteractive -File \"./.kiro/hooks/validate-environment.ps1\""
+      },
+      "timeout": 30
+    },
+    {
+      "name": "git-context",
+      "description": "Inject git status into context",
+      "trigger": "UserPromptSubmit",
+      "action": {
+        "type": "command",
+        "command": "pwsh -NoLogo -NoProfile -NonInteractive -File \"./.kiro/hooks/git-context.ps1\""
+      },
+      "timeout": 30
+    },
+    {
+      "name": "check-secrets",
+      "description": "Block writes containing secrets or API keys",
+      "trigger": "PreToolUse",
+      "action": {
+        "type": "command",
+        "command": "pwsh -NoLogo -NoProfile -NonInteractive -File \"./.kiro/hooks/check-secrets.ps1\""
+      },
+      "timeout": 30,
+      "matcher": "^(fs_write|fs_append|str_replace|delete_file|code)$"
+    },
+    {
+      "name": "guard-browser-launch",
+      "description": "Block launching the installed Chrome or Edge, and writes that would do so",
+      "trigger": "PreToolUse",
+      "action": {
+        "type": "command",
+        "command": "pwsh -NoLogo -NoProfile -NonInteractive -File \"./.kiro/hooks/guard-browser-launch.ps1\""
+      },
+      "timeout": 30,
+      "matcher": "^(execute_bash|execute_pwsh|fs_write|fs_append|str_replace)$"
+    }
+  ],
+  "model": "claude-haiku-5.5",
+  "includeMcpJson": false,
+  "excludedTools": [
+    "subagent",
+    "invoke_sub_agent"
+  ],
+  "permissions": {
+    "rules": [
+      {
+        "capability": "builtin",
+        "effect": "allow"
+      },
+      {
+        "capability": "mcp",
+        "match": [
+          "aws-knowledge-mcp-server/*"
+        ],
+        "effect": "allow"
+      },
+      {
+        "capability": "mcp",
+        "match": [
+          "context7/*"
+        ],
+        "effect": "allow"
+      },
+      {
+        "capability": "mcp",
+        "match": [
+          "deepwiki/*"
+        ],
+        "effect": "allow"
+      },
+      {
+        "capability": "subagent",
+        "effect": "deny"
+      }
+    ]
+  }
+}

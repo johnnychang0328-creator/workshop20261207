@@ -1,0 +1,10 @@
+{
+  "chat.defaultAgent": "architect",
+  "chat.defaultModel": "claude-opus-4.7",
+  "chat.enableSubagent": true,
+  "chat.enableThinking": true,
+  "chat.enableNotifications": true,
+  "api.streamIdleSoftTimeout": 90,
+  "api.streamIdleHardTimeout": 360,
+  "api.timeout": 5400000
+}

@@ -1,0 +1,12 @@
+# runtime and verification artifacts
+var/
+.tmp-verify/
+__pycache__/
+*.pyc
+*.db
+*.db-wal
+*.db-shm
+
+# agent system: large or machine-local
+.kiro/archive/
+.kiro/logs/

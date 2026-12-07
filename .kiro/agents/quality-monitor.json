@@ -1,0 +1,79 @@
+{
+  "name": "quality-monitor",
+  "description": "Quality monitoring agent — tracks downgraded agent performance, analyzes review cycles, detects quality degradation patterns.",
+  "prompt": "file://../prompts/agents/quality-monitor.md",
+  "mcpServers": {},
+  "tools": [
+    "read",
+    "write",
+    "grep_search",
+    "file_search",
+    "shell"
+  ],
+  "resources": [
+    "file://.kiro/steering/browser-usage.md",
+    "file://.kiro/specs/**/*.md",
+    "file://issues/**/*.md",
+    "file://.kiro/logs/**/*.log"
+  ],
+  "hooks": [
+    {
+      "name": "validate-environment",
+      "description": "Check required tools are installed",
+      "trigger": "SessionStart",
+      "action": {
+        "type": "command",
+        "command": "pwsh -NoLogo -NoProfile -NonInteractive -File \"./.kiro/hooks/validate-environment.ps1\""
+      },
+      "timeout": 30
+    },
+    {
+      "name": "check-secrets",
+      "description": "Block writes containing secrets or API keys",
+      "trigger": "PreToolUse",
+      "action": {
+        "type": "command",
+        "command": "pwsh -NoLogo -NoProfile -NonInteractive -File \"./.kiro/hooks/check-secrets.ps1\""
+      },
+      "timeout": 30,
+      "matcher": "^(fs_write|fs_append|str_replace|delete_file|code)$"
+    },
+    {
+      "name": "guard-browser-launch",
+      "description": "Block launching the installed Chrome or Edge, and writes that would do so",
+      "trigger": "PreToolUse",
+      "action": {
+        "type": "command",
+        "command": "pwsh -NoLogo -NoProfile -NonInteractive -File \"./.kiro/hooks/guard-browser-launch.ps1\""
+      },
+      "timeout": 30,
+      "matcher": "^(execute_bash|execute_pwsh|fs_write|fs_append|str_replace)$"
+    }
+  ],
+  "model": "claude-haiku-5.5",
+  "includeMcpJson": false,
+  "excludedTools": [
+    "subagent",
+    "invoke_sub_agent"
+  ],
+  "permissions": {
+    "rules": [
+      {
+        "capability": "fs_read",
+        "effect": "allow"
+      },
+      {
+        "capability": "fs_write",
+        "effect": "allow"
+      },
+      {
+        "capability": "shell",
+        "effect": "allow"
+      },
+      {
+        "capability": "subagent",
+        "effect": "deny"
+      }
+    ]
+  }
+}
