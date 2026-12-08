@@ -31,6 +31,12 @@ class _WinError(OSError):
     winerror = 10048
 
 
+ENVIRONMENT_NAMES = (
+    "VSCHED_DB", "VSCHED_TZ", "VSCHED_ALLOWED_HOSTS", "VSCHED_DEMO_MODE", "DATABASE_URL",
+    "VERCEL", "VERCEL_URL", "VERCEL_BRANCH_URL", "VERCEL_PROJECT_PRODUCTION_URL",
+)
+
+
 class _FakeOSError:
     """Stand-in exposing only the attributes ``_is_address_in_use`` reads."""
 
@@ -44,7 +50,8 @@ class _AppTestCase(unittest.TestCase):
         env_patch = mock.patch.dict(os.environ)
         env_patch.start()
         self.addCleanup(env_patch.stop)
-        os.environ.pop("VSCHED_DB", None)
+        for name in ENVIRONMENT_NAMES:
+            os.environ.pop(name, None)
 
         stdio_patch = mock.patch.object(app, "_reconfigure_stdio")
         stdio_patch.start()
@@ -78,7 +85,8 @@ class MainArgumentTests(_AppTestCase):
 
         self.assertEqual(code, 0)
         self.run.assert_called_once_with(
-            "127.0.0.1", 8000, app.ROOT / "var/volunteer.db", open_browser=False, reset=False
+            "127.0.0.1", 8000, app.ROOT / "var/volunteer.db", open_browser=False, reset=False,
+            allowed_hosts=(), demo_mode=False,
         )
 
     def test_env_var_vsched_db_changes_default_db(self) -> None:
@@ -87,7 +95,8 @@ class MainArgumentTests(_AppTestCase):
         app.main([])
 
         self.run.assert_called_once_with(
-            "127.0.0.1", 8000, self.tmp_path / "env.db", open_browser=False, reset=False
+            "127.0.0.1", 8000, self.tmp_path / "env.db", open_browser=False, reset=False,
+            allowed_hosts=(), demo_mode=False,
         )
 
     def test_host_port_and_open_are_passed_through(self) -> None:
@@ -95,7 +104,8 @@ class MainArgumentTests(_AppTestCase):
 
         self.assertEqual(code, 0)
         self.run.assert_called_once_with(
-            "0.0.0.0", 9001, app.ROOT / "var/volunteer.db", open_browser=True, reset=False
+            "0.0.0.0", 9001, app.ROOT / "var/volunteer.db", open_browser=True, reset=False,
+            allowed_hosts=(), demo_mode=False,
         )
 
     def test_absolute_db_path_is_kept_as_given(self) -> None:
@@ -103,13 +113,16 @@ class MainArgumentTests(_AppTestCase):
 
         app.main(["--db", str(db)])
 
-        self.run.assert_called_once_with("127.0.0.1", 8000, db, open_browser=False, reset=False)
+        self.run.assert_called_once_with(
+            "127.0.0.1", 8000, db, open_browser=False, reset=False, allowed_hosts=(), demo_mode=False,
+        )
 
     def test_relative_db_path_resolves_under_root(self) -> None:
         app.main(["--db", "rel/x.db"])
 
         self.run.assert_called_once_with(
-            "127.0.0.1", 8000, app.ROOT / "rel/x.db", open_browser=False, reset=False
+            "127.0.0.1", 8000, app.ROOT / "rel/x.db", open_browser=False, reset=False,
+            allowed_hosts=(), demo_mode=False,
         )
 
     def test_port_above_range_is_bad_arguments(self) -> None:
@@ -143,7 +156,9 @@ class ResetTests(_AppTestCase):
         code, _, _ = self.invoke(["--db", str(db), "--reset"])
 
         self.assertEqual(code, 0)
-        self.run.assert_called_once_with("127.0.0.1", 8000, db, open_browser=False, reset=True)
+        self.run.assert_called_once_with(
+            "127.0.0.1", 8000, db, open_browser=False, reset=True, allowed_hosts=(), demo_mode=False,
+        )
         for path in siblings:
             self.assertEqual(path.read_bytes(), b"x", f"{path.name} must not be touched by main")
 
@@ -329,14 +344,9 @@ class ResetServerTests(unittest.TestCase):
         probe.bind(("127.0.0.1", port))  # raises if the refused start left the port bound
 
     def test_two_resets_in_the_same_second_get_dash_1_suffix(self) -> None:
-        class _FixedDateTime(datetime):
-            @classmethod
-            def now(cls, tz=None):
-                return cls(2026, 12, 7, 9, 30, 0)
-
         first, _ = self.make()
         first.server_close()
-        with mock.patch.object(vsched_server, "datetime", _FixedDateTime):
+        with mock.patch("vsched.clock.now", return_value=datetime(2026, 12, 7, 9, 30, 0)):
             self.make(reset=True)
             self.make(reset=True)
 
@@ -486,6 +496,64 @@ class ReconfigureStdioTests(unittest.TestCase):
         vsched_server.run("127.0.0.1", 8000, Path("unused.db"))
 
         fake_server.server_close.assert_called_once()
+
+
+class CliEnvironmentTests(_AppTestCase):
+    """The command line reads VSCHED_ALLOWED_HOSTS, VSCHED_DEMO_MODE, VSCHED_TZ and DATABASE_URL."""
+
+    def test_allowed_hosts_are_normalised_and_passed_to_run(self) -> None:
+        os.environ["VSCHED_ALLOWED_HOSTS"] = " Shop.Example:8443, other.example ,shop.example"
+
+        code = app.main([])
+
+        self.assertEqual(code, 0)
+        self.run.assert_called_once_with(
+            "127.0.0.1", 8000, app.ROOT / "var/volunteer.db", open_browser=False, reset=False,
+            allowed_hosts=("shop.example", "other.example"), demo_mode=False,
+        )
+
+    def test_demo_mode_from_environment_is_passed_to_run(self) -> None:
+        os.environ["VSCHED_DEMO_MODE"] = "yes"
+
+        app.main([])
+
+        self.assertIs(self.run.call_args.kwargs["demo_mode"], True)
+
+    def test_invalid_allowed_hosts_exits_1_and_does_not_start(self) -> None:
+        os.environ["VSCHED_ALLOWED_HOSTS"] = "*.example.com"
+
+        code, _, err = self.invoke([])
+
+        self.assertEqual(code, 1)
+        self.assertIn("VSCHED_ALLOWED_HOSTS", err)
+        self.run.assert_not_called()
+
+    def test_database_url_refuses_to_start_and_does_not_echo_the_url(self) -> None:
+        os.environ["DATABASE_URL"] = "postgres://u:p@h/db"
+
+        code, _, err = self.invoke([])
+
+        self.assertEqual(code, 1)
+        self.assertIn("DATABASE_URL", err)
+        for secret in ("postgres", "u:p", "h/db"):
+            self.assertNotIn(secret, err)
+        self.run.assert_not_called()
+
+    def test_unknown_time_zone_exits_1_and_does_not_start(self) -> None:
+        os.environ["VSCHED_TZ"] = "Mars/Phobos"
+
+        code, _, err = self.invoke([])
+
+        self.assertEqual(code, 1)
+        self.assertIn("Mars/Phobos", err)
+        self.run.assert_not_called()
+
+    def test_help_lists_the_environment_variables(self) -> None:
+        code, out, _ = self.invoke(["--help"])
+
+        self.assertEqual(code, 0)
+        for name in ("VSCHED_DB", "VSCHED_TZ", "VSCHED_ALLOWED_HOSTS", "VSCHED_DEMO_MODE", "DATABASE_URL"):
+            self.assertIn(name, out)
 
 
 if __name__ == "__main__":

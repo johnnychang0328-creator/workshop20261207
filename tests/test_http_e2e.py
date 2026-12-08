@@ -174,8 +174,7 @@ class SignupFlowTests(ServerTestCase):
         self.assertEqual(cancel.status, 200)
         promoted = cancel.json()["promoted"]
         self.assertIsNotNone(promoted)
-        self.assertEqual(promoted["volunteer_id"], "V004")
-        self.assertEqual(promoted["status"], "confirmed")
+        self.assertEqual(promoted, {"shift_id": shift, "status": "confirmed"})
 
         mine = self.get("/api/my/signups", headers=as_volunteer("V004")).json()["signups"]
         self.assertEqual(len(mine), 1)

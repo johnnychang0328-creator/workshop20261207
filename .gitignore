@@ -15,3 +15,6 @@ __pycache__/
 # acceptance pack: generated HTML and preview PNGs (PDFs and content are committed)
 acceptance/html/
 acceptance/preview/
+
+# Vercel CLI local state
+.vercel/

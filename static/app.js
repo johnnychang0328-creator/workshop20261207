@@ -634,6 +634,14 @@ async function exportCsv(path, filename) {
 
 // ---------- Volunteer and captain start-up ----------
 
+// Shown above the header when the server runs in demo mode (data is not kept long-term).
+// It reuses the identities reply, so it adds no request. It is inserted in the same tick as
+// the identity options, so the page lays out once.
+function showDemoBanner() {
+  document.body.prepend(h('div', { class: 'demo-banner', role: 'status' },
+    '⚠ 展示模式：資料不會長期保存，請勿輸入真實個資'));
+}
+
 async function init() {
   $('identity').addEventListener('change', onIdentityChange);
   try {
@@ -643,6 +651,7 @@ async function init() {
     render();
     return;
   }
+  if (state.meta.demo_mode === true) showDemoBanner();
   const options = [h('option', { value: '' }, '請選擇身分'), h('option', { value: 'role:captain' }, '隊長')];
   for (const v of state.meta.volunteers || []) {
     options.push(h('option', { value: `vol:${v.id}` }, `${v.name}（${v.id}）`));

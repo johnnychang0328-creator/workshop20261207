@@ -2,8 +2,9 @@
 //
 // Started by tests/ui_smoke/run_ui_smoke.py, which runs the app server and passes its
 // base URL, an output directory and the server clock (the time at which shifts count as ended):
-//   node tests/ui_smoke/run.mjs <baseUrl> <outDir> <now>
-// where <now> is "YYYY-MM-DD HH:MM:SS".
+//   node tests/ui_smoke/run.mjs <baseUrl> <outDir> <now> [demoBaseUrl]
+// where <now> is "YYYY-MM-DD HH:MM:SS". The optional <demoBaseUrl> is a second server started
+// with demo_mode=True; check 10 needs it. Without it check 10 is reported as SKIP.
 //
 // Browser: Playwright's bundled Chromium, headless, no `channel`, no `executablePath`.
 // Output: one PASS, FAIL or SKIP line per check, sorted by check id. Exit code 1 if any
@@ -25,7 +26,7 @@ const SHOT_NAMES = ['volunteer-1024', 'volunteer-375', 'captain-1024', 'captain-
 
 const [baseArg, outArg, nowArg] = process.argv.slice(2);
 if (!baseArg || !outArg || !nowArg) {
-  console.error('usage: node tests/ui_smoke/run.mjs <baseUrl> <outDir> <now "YYYY-MM-DD HH:MM:SS">');
+  console.error('usage: node tests/ui_smoke/run.mjs <baseUrl> <outDir> <now "YYYY-MM-DD HH:MM:SS"> [demoBaseUrl]');
   process.exit(2);
 }
 if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(nowArg)) {
@@ -38,6 +39,16 @@ if (base.hostname !== '127.0.0.1') {
   process.exit(2);
 }
 const origin = base.origin;
+// Second server (demo mode) for check 10. Same host rule as the base server.
+let demoBase = null;
+if (process.argv[5]) {
+  demoBase = new URL(process.argv[5]);
+  if (demoBase.hostname !== '127.0.0.1') {
+    console.error(`demoBaseUrl must use 127.0.0.1, got ${demoBase.hostname}`);
+    process.exit(2);
+  }
+}
+const demoOrigin = demoBase ? demoBase.origin : null;
 const outDir = path.resolve(outArg);
 mkdirSync(outDir, { recursive: true });
 
@@ -125,7 +136,8 @@ const observed = {
 const EXPECTED_HTTP_ERRORS = ['POST /api/signups 403', 'POST /api/signups 409'];
 const EXPECTED_STATUS_LINES = ['403', '409'];
 const STATUS_LOG = /^Failed to load resource: the server responded with a status of (\d{3})\b/;
-const isLocal = (url) => url.startsWith(`${origin}/`) || url.startsWith('data:') || url.startsWith('blob:');
+const isLocal = (url) => [origin, demoOrigin].some((o) => o && url.startsWith(`${o}/`))
+  || url.startsWith('data:') || url.startsWith('blob:');
 const sameList = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 
 function observe(page) {
@@ -149,13 +161,13 @@ function observe(page) {
 }
 
 // ---------- Browser helpers ----------
-async function openAs(browser, identityValue) {
+async function openAs(browser, identityValue, url = base.href) {
   const context = await browser.newContext({ viewport: { width: 1024, height: 768 }, locale: 'zh-TW' });
   context.setDefaultTimeout(TIMEOUT_MS);
   const page = await context.newPage();
   page.setDefaultTimeout(TIMEOUT_MS);
   observe(page);
-  await page.goto(base.href);
+  await page.goto(url);
   const identity = page.getByRole('combobox', { name: '目前身分' });
   // Options 0 and 1 are fixed; the volunteers are added after GET /api/identities.
   await identity.locator('option').nth(2).waitFor({ state: 'attached' });
@@ -492,11 +504,86 @@ async function runChecks(browser) {
   }
 }
 
+// ---------- Check 10: demo-mode banner ----------
+const DEMO_BANNER = '⚠ 展示模式：資料不會長期保存，請勿輸入真實個資';
+
+// WCAG relative contrast of two "rgb(r, g, b)" strings from getComputedStyle.
+function contrastRatio(fg, bg) {
+  const lum = (css) => {
+    const [r, g, b] = css.match(/\d+(\.\d+)?/g).slice(0, 3).map((v) => {
+      const c = Number(v) / 255;
+      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const [hi, lo] = [lum(fg), lum(bg)].sort((a, b) => b - a);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+async function checkDemoBanner(browser) {
+  await check('10', '展示模式伺服器顯示橫幅（role=status、文字正確、置於頁首、字級 ≥18 px、對比 ≥4.5、1024 與 375 px 無水平捲軸）；一般伺服器沒有橫幅', async () => {
+    const problems = [];
+    let demoDetail = '';
+    const demo = await openAs(browser, 'vol:V001', demoBase.href);
+    try {
+      const page = demo.page;
+      await page.getByRole('article').first().waitFor();
+      const banner = page.getByRole('status').filter({ hasText: '展示模式' });
+      await banner.waitFor();
+      const text = (await banner.textContent()).trim();
+      if (text !== DEMO_BANNER) problems.push(`banner text reads "${text}"`);
+      const first = await page.evaluate(() => document.body.firstElementChild.classList.contains('demo-banner'));
+      if (!first) problems.push('banner is not the first element of body');
+      const style = await banner.evaluate((el) => {
+        const s = getComputedStyle(el);
+        return { color: s.color, bg: s.backgroundColor, size: parseFloat(s.fontSize) };
+      });
+      if (style.size < 18) problems.push(`banner font-size ${style.size}px, need at least 18px`);
+      const ratio = contrastRatio(style.color, style.bg);
+      if (ratio < 4.5) problems.push(`banner contrast ${ratio.toFixed(2)}:1, need at least 4.5:1`);
+
+      const heights = {};
+      const shots = [];
+      for (const width of WIDTHS) {
+        shots.push(await captureView(page, 'demo-banner', width));
+        const o = overflow[overflow.length - 1];
+        heights[width] = Math.round(await banner.evaluate((el) => el.getBoundingClientRect().height));
+        if (o.sw > o.iw || o.bw > o.iw || o.right > o.iw) {
+          problems.push(`horizontal overflow at ${width} px (innerWidth ${o.iw}, html scrollWidth ${o.sw}, body scrollWidth ${o.bw}, widest right edge ${o.right} by ${o.worst})`);
+        }
+      }
+      const mobileBanner = await banner.boundingBox();
+      if (!mobileBanner || mobileBanner.x < 0 || mobileBanner.x + mobileBanner.width > 375) {
+        problems.push(`banner box ${JSON.stringify(mobileBanner)} is outside the 375 px viewport`);
+      }
+      for (const shot of shots) {
+        if (statSync(shot).size === 0) problems.push(`${path.basename(shot)} is empty`);
+      }
+      demoDetail = `text exact; first child of body; ${style.size}px; contrast ${ratio.toFixed(2)}:1; height ${heights[1024]}px at 1024 and ${heights[375]}px at 375 (wraps)`;
+    } finally {
+      await demo.context.close();
+    }
+
+    const normal = await openAs(browser, null, base.href);
+    try {
+      const found = await normal.page.getByText('展示模式').count();
+      const boxes = await normal.page.locator('.demo-banner').count();
+      if (found !== 0 || boxes !== 0) problems.push(`normal server shows the banner (text matches ${found}, .demo-banner ${boxes})`);
+    } finally {
+      await normal.context.close();
+    }
+    if (problems.length) throw new Error(problems.join('; '));
+    return `${demoDetail}; normal server: 0 banners`;
+  });
+}
+
 // ---------- Entry point ----------
 let browser = null;
 try {
   browser = await chromium.launch({ headless: true });
   await runChecks(browser);
+  if (demoBase) await checkDemoBanner(browser);
+  else record('10', 'SKIP', 'demo-mode banner - no demoBaseUrl argument given');
 } catch (err) {
   record('0', 'FAIL', `browser session - ${firstLine(err)}`);
 } finally {

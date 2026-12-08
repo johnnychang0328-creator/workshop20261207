@@ -91,3 +91,148 @@ Reviewing: Group 1 (tooling, task 1.1 to 1.3), Group 2 (content 2.1, 2.4, PDFs 2
 ### Verdict: FAIL
 
 Reason: Critical finding above (overview and US-1 PDFs print 263 tests; suite is 277; test_acceptance_builder is 53 not 39). Fix by regenerating facts after the 2.6 changes, rebuilding and reprinting, then re-checking the three PDFs. The Warnings do not block on their own, but the Verdict rule treats any factual error in a document as FAIL.
+
+## Cycle 2 — 2026-12-08
+Reviewing: Group 1 (tooling tasks 1.1 to 1.3, facts guard), Group 2 (content 2.1, 2.4; PDFs 2.5 and 2.6 for the overview, US-1, US-2; the Cycle 1 corrections in all documents)
+
+### Critical
+None.
+
+### Warning
+- [acceptance/content/00-overview.html:124-136, §5.1 table] The module table has no row for `tests/test_facts_guard.py` (15 tests: `FactsGuardTests`, `RunCaptureFactsTests`). The `tests/test_acceptance_builder.py` row omits `ColumnLayoutTests` (14 tests, class at tests/test_acceptance_builder.py). The Cycle 1 Suggestion asked for this row to be completed, and it was not done. The counts in the table come from `data-fact` and are correct, but the table does not describe the suite, and the PDF text layer (00-整體說明.pdf, §5.1) confirms the list ends at `RepositoryDriftGuardTests`. Fix: add a `test_facts_guard` row and name `ColumnLayoutTests` in the builder row; rebuild and reprint 00-整體說明.
+- [tools/acceptance/build_pdfs.py:main, `--allow-stale-facts`; tools/acceptance/facts_guard.py:check] The freshness bypass is not limited to tests. The help text says "tests only", but the flag is accepted for any `--root`, and a normal (non-`--check`) run then writes every document from a stale `facts.json`. The only trace is one warning line on stderr; the PDFs print the stale total, and the cover shows the old `commit` and `generated_at` as if they were current. The unit test `test_allow_stale_bypasses_every_check` covers the flag, but no test covers the write path under the flag. Fix: remove the CLI flag and pass `allow_stale` only from the test code, or refuse to write when the flag is set.
+
+### Suggestion
+- [tools/acceptance/run_capture.py:main, docstring step 7] The docstring says that any result other than a passing suite deletes the old `facts.json`. The capture-failure branch (`capture_code != 0`) returns 1 and keeps the old file. The message says "facts.json not written", which is accurate, and the guard still checks the counts, so this is documentation drift only.
+- [tools/acceptance/facts_guard.py, module docstring] "loading only; no test runs" is true for test bodies, but importing `tests/` executes the top-level code of each test module. Say so.
+- [.kiro/specs/2026-12-08-paper-import-reorder/decisions.md, entry "Review W3 withdrawn"] "`git diff HEAD` shows exactly one added empty line" was true when HEAD was 19320a5. The current HEAD is 09e31d7, and `git show` now gives 730 lines at 19320a5 and 731 lines at HEAD (verified this cycle). Name the commit next to the `git diff` command.
+- [acceptance/content/00-overview.html §5.1 and §3 traceability table; acceptance/preview/00-整體說明-p06.png] Long identifiers break mid-word in the narrow 主要測試 column: `tests/test_reports.py` wraps as `test_reports.p` / `y`, and `test_lifted_volunteer_can_sign_up` wraps inside the identifier in the US-1 AC table (`US-1-班表與報名-p01.png`). Readability only; allow breaks at `_` or `.`, or widen that column.
+- [tools/acceptance/build_pdfs.py:ALLOWED_SUFFIXES] Carried from Cycle 1: `.md`, `.txt`, `.json`, `.csv` are still includable from anywhere under the root. The guard holds, but a folder allow-list is still not in place.
+- [tools/acceptance/layout.py:_split] When every column is clamped to a band, the rounding residue goes to the widest column and can exceed `MAX_PCT`. Cosmetic; no output in the three PDFs is affected.
+
+## Verified (evidence)
+
+**Suite**: two foreground runs, each `Ran 292 tests … OK`.
+
+**PDF text layers** (`pdftotext -layout -enc UTF-8`, written to `%TEMP%\revA-c2`), all seven PDFs:
+- `https?://`: 0 hits in every PDF. `TODO`, `FIXME`: 0 hits.
+- `PLACEHOLDER`/`placeholder`: 1 hit, in 00-整體說明.pdf line 247 (`PlaceholderTests`, a real test class name). Not a document placeholder.
+- `292`: printed in 00-整體說明 (line 213: "完整測試套件共 292 項"), US-3 (line 385), US-4 (line 454), US-6 (line 281 is a code line number; the total itself is not printed in US-6). US-1 and US-2 do not print the total.
+- `263`/`277`: the remaining hits are code line numbers inside listings. 00 has none in prose. US-1 line 571 (`263 // An ended shift…`) and line 603 (`277 h('div', …`); US-5 lines 411 and 409-411 (`263 def _lift_suspension`); US-6 lines 223, 251, 358 (`263 rows = []`, `277 "volunteer_id"`, `277 return 200…`). The totals 263 and 277 are not printed anywhere.
+- U+FFFD: 0 in all PDFs.
+
+**pdf_check.py** (read-only): 0 orphan-intro, 0 orphan-heading, 0 code-head-bottom, 0 heading-bottom in all seven PDFs (19, 12, 12, 11, 13, 14, 10 pages).
+
+**§5.1 counts**: the rendered table (`00-整體說明-p05.png`) shows 26 (seed), 15 (rules), 50 (signups), 11 (rebalance), 24 (reports), 25 (importer), 34 (app), 39 (http_e2e). These match `facts.json` `tests_by_module`.
+
+**§5.3 row (paper-import-reorder)**: checked against the spec files.
+- `review.md` Cycle 1 FAIL (W1, W2), Cycle 2 FAIL (W2 still open), Cycle 3 FAIL (W3 and a wrong figure, 217 instead of 213 lines), Cycle 4 user-authorized FAIL. The row matches all four.
+- `decisions.md` "Review W3 withdrawn" now says the `+1` line is a blank line; 730 lines at 19320a5, 731 now. The row's "該句之後已更正" is supported.
+- `decisions.md` "Review gate closed by user decision (option A)": `review.md` is not edited and its last verdict line stays FAIL (review.md lines 328-330). The row's sentence matches.
+- `issues/2026-12-08-demoted-list-dropped-paper-rows/` exists; the `W1 … 已解決` status is the issue status, checked against its summary.
+
+**Other §5.3 rows**: not re-checked this cycle (Cycle 1 checked every verdict and cycle number, and no file in those rows changed).
+
+**Tooling checks**:
+- `guard_path` (build_pdfs.py) still rejects backslash, drive colon, `..`, NUL, protected segments (`var`, `.tmp-verify`, `.git`, `node_modules`, `__pycache__`), out-of-root resolve (symlink or junction via `resolve()`), suffixes outside the allow-list and files over 300 KB. `source_symbols.py` has no path code; its inputs come from `symbol_lines`, which calls `source_text`, which calls `guard_path`.
+- `facts_guard.count_repository_tests`: compares per-module counts keyed by `"tests.<module>"`, the same key format as `tests_by_module`. Discovery failures become `RuntimeError` and are reported as findings. Stale-total, per-module, failing-status and missing-file cases are each tested (tests/test_facts_guard.py).
+- `run_capture.main`: failing suite deletes `facts.json` and exits 1; a discovery/run count mismatch exits 1 without writing; facts are written only after both pass (RunCaptureFactsTests, 3 tests).
+- Import graph: `facts_guard`, `layout`, `source_symbols`, `pdf_check` import the standard library only. `build_pdfs` imports the three modules above. `run_capture` imports `facts_guard` and `vsched.server`. Nothing imports `build_pdfs` or `run_capture` back: no cycle.
+- `pdf_check.py`: `subprocess.run` with a list (no shell), output to `tempfile.TemporaryDirectory`, reads `acceptance/*.pdf`, writes nothing into the repository.
+- `audit.mjs` `runAudit`: self-contained (no outer references), as its comment requires.
+- `audit_selftest.mjs`: fixtures and outputs go to `mkdtempSync(os.tmpdir())`; the folder is removed in `finally`. Not in the unit suite, so not run here.
+- `print.mjs`: `chromium.launch({ headless: true })`, no channel; reads its output directories from arguments.
+- `http(s)://` in `tools/acceptance/`: only `audit.mjs` (comment and the external-url check string) and `run_capture.py` lines 104-105 (`127.0.0.1` loopback).
+
+**Preview slices read** (6): `00-整體說明-p05.png` (§5.1 table), `00-整體說明-p06.png` (overview traceability table), `US-1-班表與報名-p01.png` (US-1 AC table), `US-1-班表與報名-p04.png` (calendar figure, §3.2 table), `US-2-取消與候補-p01.png` (US-2 AC table), `US-2-取消與候補-p04.png` (cancel-order table, the promotion-result figure with the 已遞補 caption and the 名單 figure). The schema table page and the US-1 first code page were not among the six slices I opened. Layout results are in the Suggestion above; no page break or overflow problem was seen in the six slices.
+
+**Product diff**: `git diff --stat -- vsched static app.py tests/ui_smoke` is empty (working tree equals HEAD). Task 1.3 (`static/app.js` buildHours, `tests/ui_smoke/run.mjs`) is in committed history; I did not check which commit holds it.
+
+## Not completed (evidence gaps, not passes)
+- Moved parser byte-for-byte: not compared. No pre-move copy of the function exists in a commit I could diff against. `python_symbol_range` and `js_symbol_range` are exercised by tests/test_acceptance_builder.py lines 155-205, and those tests pass.
+- Schema table page and US-1 first code page: not among the six slices opened.
+- The preview slices are cuts of one continuous screenshot, not PDF pages. Mapping them to the PDF pages named in the task was not possible, so the layout statements apply to the slices.
+- Not run, as instructed: builder, print, capture, node, browser.
+
+## Tests
+- [x] Suite: 292 OK in two foreground runs.
+- [x] Printed total 292 in 00, US-3, US-4, US-6 (text layers).
+- [x] Per-module counts in §5.1 match `facts.json` (rendered values checked).
+- [ ] Module list in §5.1 complete: FAILED (Warning above).
+- [x] No `http(s)://`, `TODO`, `FIXME` in the seven text layers.
+- [x] Page breaks: `pdf_check.py`, 0 orphans in all seven PDFs.
+- [x] Path guard intact (code review and the named tests).
+- [x] `facts_guard` and `run_capture` failure paths behave as written; escape hatch is not limited (Warning above).
+- [ ] Moved parser identical to the pre-move code: not verified.
+- [x] `tools/acceptance/` has no external URL except loopback strings and audit checks.
+
+## Dependencies & Skills
+- [x] No new product dependency (Python standard library in the new modules; Playwright pinned in `.tmp-verify/package.json` as in Cycle 1).
+- [x] `git diff --stat -- vsched static app.py tests/ui_smoke` empty.
+
+### Verdict: FAIL
+Reason: The §5.1 module table omits `tests/test_facts_guard.py` and `ColumnLayoutTests` (a factual omission in the printed overview), and the `--allow-stale-facts` flag can write documents from stale facts. Fix both, rebuild and reprint 00-整體說明 (and the other documents if the guard changes), then re-check the counts and the text layers.
+
+## Cycle 3 — 2026-12-08
+Reviewing: Cycle 2 Warnings (§5.1 module table; `--allow-stale-facts` bypass), the regenerated `facts.json` and rebuilt documents (US-1 PDF excluded as instructed), product diff scope. Last allowed cycle.
+
+### Critical
+None.
+
+### Warning
+None. Both Cycle 2 Warnings are resolved (see Verified).
+
+### Suggestion
+- [acceptance/content/us-6.html, §5 test evidence paragraph (line 74)] US-6 prints no suite total. The text layer has no prose `296` or `292`; the hits are code line numbers (lines 281, 289, 358 of the US-6 text). The brief expects 296 in US-6, but neither spec.md nor tasks.md requires a total in every document. US-3 (line 385) and US-4 (line 454) print one. Add a sentence in US-6 only if the total is wanted.
+- [acceptance/facts.json:2; 00-整體說明 cover, text line 5 and line 212] The brief says facts were regenerated at commit c031013. The file and the cover record `commit` 09e31d7, which is `git rev-parse --short HEAD`. The cover is accurate for HEAD. The working tree still holds uncommitted changes, so the cover does not show which code the figures came from. Consider recording a dirty-tree flag in facts.json.
+- [acceptance/content/00-整體說明 §3.2 schema table and §4 traceability table; shown in 00-整體說明-p06.png] Identifiers break mid-word in narrow columns: `attendance_unknown` splits into `attendance_unkno` / `wn` (text layer, schema page 6); `ensure_unknown_attendance` and `/api/captain/suspensions/{vid}/lift` wrap inside a token (visible in the traceability table of the slice). Readability only. Allow breaks at `_`, `/` and `.`, or widen the column. Carries the Cycle 2 Suggestion.
+
+## Verified (evidence)
+
+**Suite**: two foreground runs, logs in `%TEMP%\revA-c3-run1.log` and `run2.log`: `Ran 296 tests in 27.375s` / `OK` and `Ran 296 tests in 27.226s` / `OK`.
+
+**Live count vs facts**: `facts_guard.count_repository_tests` (discovery only, no test bodies run): total 296; per-module dict equal to `facts.json` `tests_by_module` (`True`). Per module: acceptance_builder 55, app 34, facts_guard 17, http_e2e 39, importer 25, rebalance 11, reports 24, rules 15, seed 26, signups 50. Sum 296. `facts.json` LastWriteTime 03:19:32; the newest file in `tests/`, `vsched/`, `tools/acceptance/` is 03:17:44 (`tests/test_facts_guard.py`). Facts are newer than all sources.
+
+**Cycle 2 Warning 1 (§5.1 table)**: `acceptance/content/00-overview.html` lines 123-150 list ten rows, one per `tests/test_*.py` file (seed, rules, signups, rebalance, reports, importer, app, http_e2e, acceptance_builder, facts_guard). Every class name in each row exists as a top-level `^class` in its file. The `test_acceptance_builder` row names `ColumnLayoutTests`; the `test_facts_guard` row names `FactsGuardTests` and `RunCaptureFactsTests`. Base helper classes (`_ReportTestCase`, `Shop`, etc.) are correctly left out. Counts are `data-fact`s; the sentence "上表各模組的測試數加總，即為上方所列的完整測試套件總數" is present and the rows sum to 296. Rendered 00-p06 slice shows counts 26, 15, 50, 11, 24, 25, 34, 39, matching facts.
+
+**Cycle 2 Warning 2 (`--allow-stale-facts`)**:
+- `tools/acceptance/build_pdfs.py:418` `main(argv=None, *, allow_stale_facts=False)`; the docstring says the flag is not a command-line option.
+- Parser options (lines 423-426): `--check`, `--only`, `--root` only.
+- Line 431 passes `allow_stale=allow_stale_facts` to `facts_guard.check`; the `__main__` entry (line 452) calls `main()` with no keyword, so the CLI always runs the guard with `allow_stale=False`.
+- `tools/acceptance/facts_guard.py:65-71`: the bypass returns early only when `allow_stale` is True; a root without `tests/` returns an error (line 70-71), so the second bypass is closed.
+- Tests: `tests/test_acceptance_builder.py:466` (`--help` exits 0), 471 (argparse rejects `--allow-stale-facts`), 480 (help text does not mention the bypass); `tests/test_facts_guard.py:93` (bypass covers every check, Python API only), 112 (tree without `tests/` is an error), 143 and 153 (CLI check and build with stale facts fail and write nothing), 164 (Python API still builds), 174 (CLI passes with fresh facts). Not run `--help` (builder not run).
+
+**Rebuilt documents**: all seven HTML files have mtime 03:19:33 (after facts). US-1 HTML has no suite total and no `data-fact` (count 0), so it cannot show a stale figure. The US-1 PDF (03:09:13, cover `commit：c031013`, `15:08`) is the stale print the brief excludes; not raised as a finding.
+
+**PDF text layers** (`pdftotext -layout -enc UTF-8`, `%TEMP%\revA-c3\*.txt`), all seven:
+- Prose suite total 296: 00 (line 213, "完整測試套件共 296 項"), US-3 (line 385), US-4 (line 454). US-6 has none (Suggestion).
+- Other 263 / 277 / 292 / 296 hits are code line numbers: US-1 lines 571, 603; US-5 lines 409, 411; US-6 lines 223, 251, 281, 289, 358. No prose 263, 277 or 292 in any PDF.
+- `https?://`: 0 in all seven. `TODO`: 0. `FIXME`: 0. U+FFFD: 0.
+
+**Product diff**: `git diff --stat -- vsched static app.py tests/ui_smoke` is empty (working tree equals HEAD for those paths). I did not check which commit holds task 1.3.
+
+**Preview slices read this cycle**:
+- `acceptance/preview/00-整體說明-p06.png`: §5 and the §5.1 table, not the schema table. The slice names do not map one-to-one to PDF pages, so the schema table page (text-layer page 6) has no slice I could verify.
+- `acceptance/preview/US-1-班表與報名-p03.png`: calendar cards with captions and the 報名 / 已報名 / 取消 states. Layout clean in the visible area: no overflow, no clipped button.
+
+## Not completed (evidence gaps, not passes)
+- Schema table slice: not located visually (Suggestion above covers the wrapping seen in the text layer).
+- US-1 first code page: not located visually; the first code block is not confirmed in a slice.
+- Task 1.3 commit: not traced.
+- Not run, as instructed: builder, print, capture, node, browser. `--help` not executed.
+- `var/volunteer.db`: not touched. No state-changing git commands.
+
+## Tests
+- [x] Suite: 296 OK in two foreground runs.
+- [x] Printed total 296 in 00, US-3, US-4. US-6 prints no total (not a stated requirement).
+- [x] §5.1 module list complete and class names exact.
+- [x] Live discovery counts equal facts.json.
+- [x] Freshness: facts newer than all test and tool sources.
+- [x] CLI bypass closed; tests cover CLI and API paths.
+- [x] No `https?://`, `TODO`, `FIXME`, U+FFFD in the seven text layers.
+
+## Dependencies & Skills
+- [x] No new dependency in this cycle's changes (standard library in `facts_guard.py`).
+
+### Verdict: PASS
+Reason: No Critical or Warning findings. Both Cycle 2 Warnings are resolved, the suite and facts agree at 296, and the printed totals match. The US-6 total and commit label are Suggestions because no spec requirement covers them. Two preview pages could not be located and are listed as evidence gaps, not failures.

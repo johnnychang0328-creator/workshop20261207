@@ -94,7 +94,7 @@ class FactsGuardTests(unittest.TestCase):
         facts = dict(FRESH_FACTS, tests_total=9, suite_status="FAILED", tests_failed=4)
         findings, calls = self._check(facts, REPO_FRESH, allow_stale=True)
         self.assertEqual([level for level, _, _ in findings], ["warning"])
-        self.assertIn("--allow-stale-facts", findings[0][2])
+        self.assertIn("allow_stale_facts", findings[0][2])
         self.assertEqual(calls, [])
 
     def test_message_does_not_depend_on_dict_order(self) -> None:
@@ -109,7 +109,7 @@ class FactsGuardTests(unittest.TestCase):
         self.assertEqual(first, again)
         self.assertLess(first[0][2].index("tests.test_b"), first[0][2].index("tests.test_c"))
 
-    def test_tree_without_tests_directory_is_skipped_with_a_warning(self) -> None:
+    def test_tree_without_tests_directory_is_an_error_not_a_skip(self) -> None:
         tree = Tree(self)
         tree.write("acceptance/facts.json", json.dumps(dict(FRESH_FACTS, tests_total=99)))
         calls = []
@@ -119,8 +119,9 @@ class FactsGuardTests(unittest.TestCase):
             return REPO_FRESH
 
         findings = fg.check(tree.dir, count=counter)
-        self.assertEqual([level for level, _, _ in findings], ["warning"])
-        self.assertIn("skipped", findings[0][2])
+        self.assertEqual(findings, [(
+            "error", "tests", "no tests/ directory under the root, so facts.json freshness cannot be checked",
+        )])
         self.assertEqual(calls, [])
 
     def test_missing_facts_file_is_an_error(self) -> None:
@@ -139,18 +140,36 @@ class FactsGuardTests(unittest.TestCase):
             "cannot load the test suite for the freshness check: boom",
         )])
 
-    def test_cli_fails_on_stale_facts_and_flag_bypasses_them(self) -> None:
+    def test_cli_check_fails_on_stale_facts(self) -> None:
         tree = self._tree(dict(FRESH_FACTS, tests_total=2))
         tree.fragments()
         tree.shots(facts=False)
         with mock.patch.object(fg, "count_repository_tests", return_value=REPO_FRESH):
             code, _, err = run_main("--root", str(tree.dir), "--check")
-            self.assertEqual(code, 1)
-            self.assertIn("facts.json is stale: it says 2 tests, the repository has 3", err)
-            self.assertIn("Nothing was written.", err)
-            code, out, _ = run_main("--root", str(tree.dir), "--check", "--allow-stale-facts")
-            self.assertEqual(code, 0)
-            self.assertIn("OK: 7 document(s) valid", out)
+        self.assertEqual(code, 1)
+        self.assertIn("facts.json is stale: it says 2 tests, the repository has 3", err)
+        self.assertIn("Nothing was written.", err)
+
+    def test_cli_build_with_stale_facts_exits_1_and_writes_nothing(self) -> None:
+        tree = self._tree(dict(FRESH_FACTS, tests_total=2))
+        tree.fragments()
+        tree.shots(facts=False)
+        with mock.patch.object(fg, "count_repository_tests", return_value=REPO_FRESH):
+            code, out, err = run_main("--root", str(tree.dir))
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertIn("facts.json is stale", err)
+        self.assertFalse((tree.dir / "acceptance" / "html").exists())
+
+    def test_python_api_allow_stale_facts_still_builds_documents(self) -> None:
+        tree = self._tree(dict(FRESH_FACTS, tests_total=2))
+        tree.fragments()
+        tree.shots(facts=False)
+        with mock.patch.object(fg, "count_repository_tests", return_value=REPO_FRESH) as counter:
+            code, _, err = run_main("--root", str(tree.dir), allow_stale_facts=True)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(counter.call_count, 0)
+        self.assertEqual(len(list((tree.dir / "acceptance" / "html").glob("*.html"))), 7)
 
     def test_cli_passes_with_fresh_facts(self) -> None:
         tree = self._tree(FRESH_FACTS)

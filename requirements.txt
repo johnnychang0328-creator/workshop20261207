@@ -1,0 +1,5 @@
+# No runtime dependencies. The product uses the Python standard library only.
+# Flask was deliberately not added: the WSGI application (vsched/wsgi.py) runs without a framework,
+# and a framework listed here would make Vercel detect it and use its preset instead of app.py.
+# Add a package here only after the database migration decision (docs/vercel-deployment-analysis.md
+# section 4), and pin it to an exact version.

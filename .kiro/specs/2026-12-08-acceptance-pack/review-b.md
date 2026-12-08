@@ -77,3 +77,70 @@ Each PDF starts with `%PDF`, has a Chinese text layer, and the section headings 
 ### Verdict: FAIL
 
 Two Critical factual errors (the 18/5/3 cause in US-3 §5, and the stale 263 test count in US-3 and US-4) and two Warnings (the 「3 項」 count in the US-3 table, and the month-filter figure in US-6). Fix these, regenerate `acceptance/facts.json`, rebuild and reprint US-3 and US-4 and US-6, then re-review.
+
+## Cycle 2 — 2026-12-08
+Reviewing: Part B (US-3 to US-6) after the Cycle 1 fixes. Part A is not covered here.
+
+### Critical
+None. The two Cycle 1 Critical items are resolved (see the record below).
+
+### Warning
+None. The two Cycle 1 Warning items are resolved (see the record below).
+
+### Suggestion
+- [acceptance/content/us-4.html:28] 「匯入前，頁面只有檔案欄與兩個按鈕」 conflicts with the same paragraph, which reports 4 資料異常紀錄 on that page, and with `us4-import-form` (caption 圖 1). Write 「匯入區塊只有檔案欄與兩個按鈕」.
+- [acceptance/content/us-4.html:41] 「因為傳入 enforce_start=False」: `vsched/importer.py:96-103` does not pass this argument. The default of `signups.sign_up` is False, so the behaviour is right but the stated cause is not. Write 「沿用 sign_up 的預設值 enforce_start=False」. Cycle 1 Suggestion still open.
+- [acceptance/content/us-4.html:18, AC-13] 「截圖 us4-demoted」 uses the file name instead of the figure number (圖 3). The same pattern is in us-3.html:11 (AC-6, 「圖 us3-roster」). Cycle 1 Suggestions still open.
+- [acceptance/content/us-5.html:15, AC-5-8] The evidence cell still lists `PaperAfterLiftTests.test_lifted_v011_is_accepted_into_s003` next to the fill test. The first test shows paper-import acceptance after a lift, not the waitlist fill. Label it as an extra or remove it. Cycle 1 Suggestion still open.
+- Layout (pdftotext, Part B PDFs): the US-3 CSV `<pre>` excerpt runs from page 5 to page 6 (`US-3-隊長總覽與匯出.pdf`). In the slices, the US-3 code listing of `static/app.js` 315–362 wraps the line `'row-short' : null },` onto a second line, and the US-4 importer listing wraps the message string of `vsched/importer.py` 234–235 across two lines. In the US-5 slice, the 「資料異常紀錄」 label sits at the bottom of a page while its table starts on the next page. All are cosmetic.
+- Preview coverage: `acceptance/preview/` has only US-3 p01–p08 (of 11 pages), US-4 p01–p08 (of 13), US-5 p01–p10 (of 14), and US-6 p01–p07 (of 10). Pages beyond those have no preview PNG. The text layer for those pages was checked with `pdftotext` only.
+
+### Verification record (Part B, Cycle 2)
+
+**Suite:** `python -m unittest discover -s tests -t .` gave `Ran 292 tests … OK`, run twice in the foreground. `acceptance/facts.json` `tests_by_module` sums to 292 (53 + 34 + 15 + 39 + 25 + 11 + 24 + 15 + 26 + 50).
+
+**Critical 1 (18/5/3 cause), resolved.** `us-3.html:70` says the screenshot flow first fills S007 with V002–V005 (US-1 demo), so S007 is 額滿 (4/4). The cancel and promotion keep it at 4 confirmed. The fresh import test has no S007 sign-ups, which gives 19/5/2. Evidence:
+- `tools/acceptance/capture.mjs:61-62` defines `FULL_SHIFT = 'S007'` and `FULL_HELPERS = ['V002'…'V005']`, and line 302 posts those sign-ups.
+- `acceptance/shots/us3-overview.csv.txt`: S007 row `…,4,2,4,0,0,0,額滿`. The S001 and S003 rows are also 額滿, and 18 rows are 人手不足.
+- `data/paper_signups.csv` has no S007 row (`Select-String S007` is empty).
+- The overview PNG shows 人手不足 18, 正常 5, 額滿 3, and 10 rows, which matches the caption.
+- `capture.mjs:352-355` still has the online V003 sign-up for S003 before the import. The paragraph does not cite it as a cause, so the claim is correct.
+
+**Critical 2 (stale 263), resolved.** `facts.json`: `tests_total` 292, `tests_ok` 292, `commit` c031013, `generated_at` 2026-12-08 15:08. `tools/acceptance/facts_guard.py` exists and `tests/test_facts_guard.py` (15 tests) runs in the suite. The `pdftotext -layout -enc UTF-8` output of all seven PDFs (checked in `%TEMP%`) contains no stale total:
+- 292 as suite total: US-3 (1), US-4 (1). The US-6 hit is code line 292 (`reports.py` `return {`).
+- 263 and 277 in PDF text: US-1 (263 and 277), US-5 (263 ×2), US-6 (263, 277 ×3). Each is a code line number inside a listing (`reports.py`, `server.py` 263, 276–277, `app.js`, and US-1 `static/app.js`).
+- No `https?://`, `TODO`, `FIXME` or U+FFFD in any PDF text.
+- `us-5.html:107` and `us-6.html:74` use `data-fact` spans for module counts. The rendered values are test_rules 15, test_seed 26, test_http_e2e 39 (US-5), and test_reports 24, test_http_e2e 39 (US-6). These match `facts.json`.
+
+**Warning 3 (「3 項」), resolved.** `us-3.html:65` now reads 「4 項，含公式注入與標題列」. Source: `ToCsvTests` has 3 methods (`test_reports.py:268, 277, 284`) and `HoursCsvRowsTests` has 1 (`test_reports.py:252`). The US-3 PDF §5 table prints 4 項 on the `ToCsvTests`、`HoursCsvRowsTests` row.
+
+**Warning 4 (us6-month figure), resolved.** Read `acceptance/shots/us6-month.png` (974×442). It shows the label 「月份（留空為全部）」, the month field set to 2026年11月 (the browser's display of `2026-11`), and the 查詢 button above the table. The table shows the header, V001–V003, 合計 97 / 7 / 339.5, the 「以下志工編號不在名冊中，請確認」 row, and V031 (0 / 1 / 0). The file hash differs from `us6-hours.png` (SHA256 B54651… vs 167765…). `manifest.json` caption for `us6-month` matches the picture. `us-6.html` §2 says 「在月份欄位選擇 2026-11 後查詢，結果與留空時相同」, which matches the figures and `HoursReportTests.test_month_2026_11_matches_unfiltered_report`.
+
+**US-6 screenshots and text (re-verified after the table order change).** `us6-hours.png` shows roster rows V001–V003, then 合計, then the note row, then V031, in that order. This matches `us-6.html` §2 and the caption in the manifest. The totals in the text (97, 7, 339.5) match the image and `data/attendance_nov.json` (recomputed in Cycle 1).
+
+**US-5 captions against screenshots.** The `us5-volunteers` figure shows V010 缺席 1 with 正常 and V011 停權中 with two absence dates and 解除停權. The `us5-lift-empty` and `us5-lift-done` figures show the 解除原因 error and the 已解除停權 result. The `us5-data-issues` caption (4 items: unknown V031 and duplicates A105–A107) matches the PDF slice.
+
+**Preview slices read (12):** US-3 p02, p06, p07, p08; US-4 p05, p06, p08; US-5 p04, p09, p10; US-6 p01, p04, p05. They cover the overview chip figure and table (10 rows, matching the caption), the `app.js` and `server.py` listings, the US-3 §5 test table, the US-4 §6 limitations table and the importer and signups listings, the US-5 lift figures, the lift form listing, the data-issues heading, the US-5 test table, the US-6 title and AC table, and the `reports.py` listing with the hours-report code. No tofu, no cropped figure, and no overflowing code block were seen in these slices. The only layout points are the Suggestions above.
+
+**Figures, code blocks, tables per PDF (HTML counts; each PDF has a 運作說明 or explanation section):**
+
+| Doc | Figures | Code blocks (`pre data-src`) | Tables | Text-capture `pre` |
+|---|---|---|---|---|
+| US-3 | 4 | 6 | 3 | 2 |
+| US-4 | 4 | 6 | 3 | 0 |
+| US-5 | 5 | 6 | 4 | 0 |
+| US-6 | 2 | 6 | 2 | 1 |
+
+**Not checked this cycle:** the Cycle 1 Part A items (not in scope), and the exact wording of the US-4 「本次匯入的列」 Suggestion (the text was not re-read).
+
+### Tests
+- [x] All tests passing (292 OK, twice)
+- [x] Test counts in US-3 to US-6 match `facts.json` (292 total; module counts 15, 26, 39, 24)
+- [x] No `https?://`, `TODO` or `FIXME` in the four HTML fragments or the PDF text
+- [x] Cited figures and captions match the screenshots re-read this cycle
+
+### Dependencies & Skills
+- [x] No dependency change in Part B
+- [x] No external resources in the content fragments
+
+### Verdict: PASS

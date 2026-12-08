@@ -415,19 +415,20 @@ class Builder:
         return paths
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, allow_stale_facts: bool = False) -> int:
+    """Run the builder CLI. `allow_stale_facts` is a keyword-only Python API switch for unit tests
+    that build from temporary trees with fake facts. It is deliberately not a command-line option,
+    so a stale facts.json always fails the CLI."""
     parser = argparse.ArgumentParser(description="Build the acceptance-pack HTML documents from acceptance/content.")
     parser.add_argument("--check", action="store_true", help="validate every fragment and write nothing")
     parser.add_argument("--only", metavar="DOC",
                         help="build one document: US-4, us-4, the fragment name or the output name")
     parser.add_argument("--root", type=Path, default=PROJECT_ROOT, metavar="PATH",
                         help="project root (default: the repository root)")
-    parser.add_argument("--allow-stale-facts", action="store_true",
-                        help="tests only: skip the facts.json freshness guard")
     args = parser.parse_args(argv)
 
     builder = Builder(args.root)
-    builder.problems.extend(Problem(*f) for f in facts_guard.check(builder.root, allow_stale=args.allow_stale_facts))
+    builder.problems.extend(Problem(*f) for f in facts_guard.check(builder.root, allow_stale=allow_stale_facts))
     outputs = builder.build(only=args.only)
     for problem in builder.problems:
         print(problem, file=sys.stderr)

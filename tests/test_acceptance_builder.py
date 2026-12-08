@@ -140,11 +140,11 @@ class Tree:
         return bp.Builder(self.dir)
 
 
-def run_main(*argv: str) -> tuple[int, str, str]:
+def run_main(*argv: str, **kwargs) -> tuple[int, str, str]:
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         try:
-            code = bp.main(list(argv))
+            code = bp.main(list(argv), **kwargs)
         except SystemExit as exc:
             code = exc.code
     return code, out.getvalue(), err.getvalue()
@@ -276,7 +276,7 @@ class PlaceholderTests(unittest.TestCase):
         tree = Tree(self)
         tree.fragments(**{"us-1": '<figure data-shot="gone"></figure>'})
         tree.shots(missing=[("gone", "無控制項")])
-        code, out, err = run_main("--root", str(tree.dir), "--check")
+        code, out, err = run_main("--root", str(tree.dir), "--check", allow_stale_facts=True)
         self.assertEqual(code, 0)
         self.assertIn("WARNING", err)
         self.assertIn("1 missing shot", out)
@@ -418,7 +418,7 @@ class CliAndBuildTests(unittest.TestCase):
         clean = Tree(self)
         clean.fragments()
         clean.shots()
-        code, out, _ = run_main("--root", str(clean.dir), "--check")
+        code, out, _ = run_main("--root", str(clean.dir), "--check", allow_stale_facts=True)
         self.assertEqual(code, 0)
         self.assertIn("OK: 7 document(s) valid", out)
         self.assertFalse((clean.dir / "acceptance" / "html").exists())
@@ -436,7 +436,7 @@ class CliAndBuildTests(unittest.TestCase):
         tree.fragments()
         (tree.dir / "acceptance" / "content" / "us-6.html").unlink()
         tree.shots()
-        code, _, err = run_main("--root", str(tree.dir), "--check")
+        code, _, err = run_main("--root", str(tree.dir), "--check", allow_stale_facts=True)
         self.assertEqual(code, 1)
         self.assertIn("us-6.html", err)
 
@@ -445,12 +445,12 @@ class CliAndBuildTests(unittest.TestCase):
         tree.write("vsched/mod.py", PY_FIXTURE)
         tree.fragments(**{"us-1": '<pre data-src="vsched/mod.py" data-symbol="Shop.fetch"></pre>'})
         tree.shots(shots=[("a", "畫面")])
-        code, _, _ = run_main("--root", str(tree.dir))
+        code, _, _ = run_main("--root", str(tree.dir), allow_stale_facts=True)
         self.assertEqual(code, 0)
         html_dir = tree.dir / "acceptance" / "html"
         first = {p.name: p.read_bytes() for p in sorted(html_dir.glob("*.html"))}
         self.assertEqual(len(first), 7)
-        code, _, _ = run_main("--root", str(tree.dir))
+        code, _, _ = run_main("--root", str(tree.dir), allow_stale_facts=True)
         second = {p.name: p.read_bytes() for p in sorted(html_dir.glob("*.html"))}
         self.assertEqual(first, second)
 
@@ -458,7 +458,7 @@ class CliAndBuildTests(unittest.TestCase):
         tree = Tree(self)
         tree.fragments()
         tree.shots()
-        code, _, _ = run_main("--root", str(tree.dir), "--only", "US-4")
+        code, _, _ = run_main("--root", str(tree.dir), "--only", "US-4", allow_stale_facts=True)
         self.assertEqual(code, 0)
         written = sorted(p.name for p in (tree.dir / "acceptance" / "html").glob("*.html"))
         self.assertEqual(written, ["US-4-紙本報名匯入.html"])
@@ -467,6 +467,21 @@ class CliAndBuildTests(unittest.TestCase):
         code, out, _ = run_main("--help")
         self.assertEqual(code, 0)
         self.assertIn("--check", out)
+
+    def test_allow_stale_facts_flag_is_rejected_by_argparse(self) -> None:
+        tree = Tree(self)
+        tree.fragments()
+        tree.shots(facts=False)
+        code, _, err = run_main("--root", str(tree.dir), "--allow-stale-facts")
+        self.assertEqual(code, 2)
+        self.assertIn("unrecognized arguments: --allow-stale-facts", err)
+        self.assertFalse((tree.dir / "acceptance" / "html").exists())
+
+    def test_help_does_not_mention_the_stale_facts_bypass(self) -> None:
+        code, out, _ = run_main("--help")
+        self.assertEqual(code, 0)
+        self.assertNotIn("allow-stale", out)
+        self.assertNotIn("allow_stale", out)
 
     def test_css_is_inlined_with_a4_print_rules(self) -> None:
         tree = Tree(self)
@@ -572,7 +587,7 @@ class ColumnLayoutTests(unittest.TestCase):
         tree = Tree(self)
         tree.fragments(**{"us-1": "<table><tr>" + "".join(f"<th>c{i}</th>" for i in range(15)) + "</tr></table>"})
         tree.shots()
-        code, _, err = run_main("--root", str(tree.dir), "--check")
+        code, _, err = run_main("--root", str(tree.dir), "--check", allow_stale_facts=True)
         self.assertEqual(code, 1)
         self.assertIn("cannot be laid out", err)
 

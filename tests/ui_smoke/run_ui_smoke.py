@@ -1,8 +1,9 @@
-"""Launcher for the browser smoke test (task 4.2).
+"""Launcher for the browser smoke test.
 
-Starts the app server in this process on a fresh temporary database, then runs
-`tests/ui_smoke/run.mjs` as a foreground child process against it. The server is
-shut down in `finally`. Run from the project root:
+Starts two app servers in this process, each on its own fresh temporary database and the
+same fixed clock: a normal server (demo_mode=False, checks 1-9) and a demo-mode server
+(demo_mode=True, check 10). Then runs `tests/ui_smoke/run.mjs` as a foreground child process
+against both. Both servers are shut down in `finally`. Run from the project root:
 
     python -X utf8 tests/ui_smoke/run_ui_smoke.py
 
@@ -41,11 +42,11 @@ def _as_text(value: bytes | str | None) -> str:
     return value
 
 
-def _run_node(base_url: str, env: dict[str, str]) -> int:
+def _run_node(base_url: str, demo_url: str, env: dict[str, str]) -> int:
     """Run run.mjs in the foreground and echo its output. Returns node's exit code."""
     try:
         completed = subprocess.run(
-            ["node", str(RUNNER), base_url, str(OUT_DIR), SMOKE_NOW],
+            ["node", str(RUNNER), base_url, str(OUT_DIR), SMOKE_NOW, demo_url],
             cwd=str(PROJECT_ROOT),
             capture_output=True,
             text=True,
@@ -78,22 +79,42 @@ def main() -> int:
     # Use Playwright's default browser cache: drop any override from the caller's environment.
     env = {k: v for k, v in os.environ.items() if k != "PLAYWRIGHT_BROWSERS_PATH"}
 
+    servers = []
+    threads: list[threading.Thread] = []
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        server = make_server("127.0.0.1", 0, Path(tmp) / "ui.db", clock=lambda: SMOKE_NOW)
-        thread = threading.Thread(
-            target=server.serve_forever, name="vsched-ui-smoke", daemon=True
-        )
         try:
-            thread.start()
-            base_url = f"http://127.0.0.1:{server.server_address[1]}/"
-            print(f"UI smoke server on {base_url} (fresh seed, temp database)", flush=True)
-            return _run_node(base_url, env)
+            servers.append(
+                make_server(
+                    "127.0.0.1", 0, Path(tmp) / "ui.db",
+                    clock=lambda: SMOKE_NOW, demo_mode=False,
+                )
+            )
+            servers.append(
+                make_server(
+                    "127.0.0.1", 0, Path(tmp) / "demo.db",
+                    clock=lambda: SMOKE_NOW, demo_mode=True,
+                )
+            )
+            for server in servers:
+                thread = threading.Thread(
+                    target=server.serve_forever, name="vsched-ui-smoke", daemon=True
+                )
+                thread.start()
+                threads.append(thread)
+            base_url = f"http://127.0.0.1:{servers[0].server_address[1]}/"
+            demo_url = f"http://127.0.0.1:{servers[1].server_address[1]}/"
+            print(f"UI smoke servers: normal {base_url}, demo mode {demo_url} "
+                  "(fresh seed, temp databases)", flush=True)
+            return _run_node(base_url, demo_url, env)
         finally:
             # shutdown() blocks until serve_forever exits, so call it only if the loop runs.
-            if thread.is_alive():
-                server.shutdown()
-            server.server_close()
-            thread.join(5)
+            for index, server in enumerate(servers):
+                started = index < len(threads)
+                if started and threads[index].is_alive():
+                    server.shutdown()
+                server.server_close()
+                if started:
+                    threads[index].join(5)
 
 
 if __name__ == "__main__":

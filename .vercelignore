@@ -1,0 +1,20 @@
+# Files that must never reach the Vercel build (gitignore syntax).
+# Do NOT add static/, data/, vsched/ or app.py here: the function needs them.
+acceptance/
+tools/
+tests/
+issues/
+docs/
+.kiro/
+.tmp-verify/
+var/
+signups.csv
+*.pdf
+pm回覆.txt
+產出驗收文件.txt
+需求文檔.txt
+cortex*
+*.bak-*
+*.db
+*.db-wal
+*.db-shm

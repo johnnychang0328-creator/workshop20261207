@@ -1,0 +1,13 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "app.py": {
+      "includeFiles": "{static/**,data/**}",
+      "excludeFiles": "{tests/**,acceptance/**,tools/**,issues/**,docs/**,.kiro/**,.tmp-verify/**,var/**,**/__pycache__/**}",
+      "maxDuration": 30
+    }
+  },
+  "rewrites": [
+    { "source": "/(.*)", "destination": "/app" }
+  ]
+}

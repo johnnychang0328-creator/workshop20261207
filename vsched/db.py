@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import contextlib
-import datetime
 import sqlite3
 from pathlib import Path
 from typing import Iterator, Union
+
+from vsched import clock
 
 DbPath = Union[str, Path]
 
@@ -127,5 +128,8 @@ def tx(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
 
 
 def now_str() -> str:
-    """Return the current local time as `YYYY-MM-DD HH:MM:SS`."""
-    return datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    """Return the current Asia/Taipei local time as `YYYY-MM-DD HH:MM:SS`.
+
+    Delegates to `vsched.clock.now_str`; the zone comes from `VSCHED_TZ`.
+    """
+    return clock.now_str()

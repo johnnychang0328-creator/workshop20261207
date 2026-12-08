@@ -71,25 +71,25 @@ Common rules for 2.1-2.4: write HTML body fragments in `acceptance/content/` usi
   - **Constraints**: no product code changes; do not edit content fragments except for a proven factual error (list it); same Cortex XDR rules as 2.5 (foreground, bundled headless Chromium, one session per run, no hidden processes). The preview slices stay git-ignored.
 ## Group 3: Review gate
 
-- [ ] 3.1 Review of tooling, content and PDFs | `.kiro/specs/2026-12-08-acceptance-pack/review.md`
+- [x] 3.1 Review of tooling, content and PDFs | `.kiro/specs/2026-12-08-acceptance-pack/review.md`
   - **Accept**: reviewer wrote findings with verdict PASS and zero critical/warnings. Checked: every factual claim in the 7 content fragments against the code/data/tests (sample at least 5 claims per document plus ALL numbers and route names); code listings come from real files (spot check line ranges against the files); figure captions match what the PNGs show (read at least 12 PNGs and every preview PNG); the PDFs exist and are readable (previews); builder tests meaningful; no product file changed (`git status`/`git diff --stat -- vsched static app.py` empty); no external resources; no personal data (only fictional volunteers); `.gitignore` rules; suite green.
   - **Verify**: `grep -i 'verdict.*pass' .kiro/specs/2026-12-08-acceptance-pack/review-a.md .kiro/specs/2026-12-08-acceptance-pack/review-b.md` (two parallel reviewers: A = tooling + overview + US-1/US-2, B = US-3 to US-6)
   - **Constraints**: reviewer must not run node/browser/capture/print; reads PNGs and previews with the image tool; writes the review with the file tools. Max 3 cycles; on cycle 3 FAIL escalate to the user (do not loop on wording or figure nitpicks that do not change a fact).
 
 ## Group 4: Security review gate
 
-- [ ] 4.1 Security review of the tooling | `.kiro/specs/2026-12-08-acceptance-pack/security-review.md`
+- [x] 4.1 Security review of the tooling | `.kiro/specs/2026-12-08-acceptance-pack/security-review.md`
   - **Accept**: verdict PASS. Cover: path traversal guard of the code-include feature (symlinks, case, `\`, drive letters, NUL, `..`, junctions, `var/volunteer.db`, `.env`-like files, `.git`), HTML escaping/XSS in generated HTML (code listings, captions, fact values), no external resources/requests in HTML and PDFs, the capture script talks only to the loopback servers it started and sets no secrets, child processes (list args, timeout, no shell), temp DB cleanup, the user's `var/volunteer.db` untouched, screenshots/PDFs contain only fictional data, no new product dependency, `.tmp-verify` tooling pinned and git-ignored.
   - **Verify**: `grep -i 'verdict.*pass' .kiro/specs/2026-12-08-acceptance-pack/security-review.md`
   - **Constraints**: file tools only for writing; read-only commands; no node/browser.
 
 ## Group 5: Documentation and delivery
 
-- [ ] 5.1 README section and hand-off notes | `README.md`, `.kiro/specs/2026-12-08-acceptance-pack/decisions.md`
+- [x] 5.1 README section and hand-off notes | `README.md`, `.kiro/specs/2026-12-08-acceptance-pack/decisions.md`
   - **Accept**: README gets a short section 「驗收資料包」: what is in `acceptance/`, the 7 files, how to regenerate (`python -X utf8 tools/acceptance/run_capture.py`, `python -X utf8 tools/acceptance/build_pdfs.py`, `node tools/acceptance/print.mjs acceptance/html acceptance`; prerequisites: Playwright 1.64.1 under `.tmp-verify`, the install command, chromium-1248 cached), what is committed (PDFs, content fragments, shots) and what is git-ignored (`html/`, `preview/`), the foreground-only rule. `decisions.md` records the pipeline decision, placeholder syntax, the facts mechanism and the unfixed review/security suggestions.
   - **Verify**: `Select-String -Path README.md -Pattern 'TODO|FIXME|PLACEHOLDER'` prints nothing; every command shown was run during 1.1/2.5.
   - **Constraints**: document only what shipped; no node/browser.
 
-- [ ] 5.2 Issue records if reviews found defects | `issues/`
+- [x] 5.2 Issue records if reviews found defects | `issues/`
   - **Accept**: for each critical/warning finding of Groups 3-4 that needed a fix: `issues/2026-12-08-<slug>/report.md` and `summary.md`; if none, say "no findings".
   - **Verify**: `Get-ChildItem issues` or the task note.

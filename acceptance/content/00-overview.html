@@ -132,9 +132,12 @@
 <tr><td><code>tests/test_importer.py</code></td><td>PaperSampleImportTests、PaperCsvFormatTests、PaperOrderingTests、PaperAtomicityTests、PaperAfterLiftTests、PaperRebalanceImportTests</td><td><span data-fact="tests_module:tests.test_importer"></span></td></tr>
 <tr><td><code>tests/test_app.py</code></td><td>MainArgumentTests、ResetTests、ResetServerTests、ServerErrorTests、IsAddressInUseTests、ReconfigureStdioTests</td><td><span data-fact="tests_module:tests.test_app"></span></td></tr>
 <tr><td><code>tests/test_http_e2e.py</code></td><td>IdentityAndAuthTests、SignupFlowTests、SuspensionTests、PaperImportAndOverviewTests、ExportTests、PersistenceTests、LimitsAndStaticTests、StaticPathTests、HostHeaderTests、StartTimeHttpTests、ConcurrencyTests、PaperReorderHttpTests</td><td><span data-fact="tests_module:tests.test_http_e2e"></span></td></tr>
-<tr><td><code>tests/test_acceptance_builder.py</code></td><td>PythonSymbolTests、JavaScriptSymbolTests、PlaceholderTests、PathGuardTests、CliAndBuildTests、RepositoryDriftGuardTests</td><td><span data-fact="tests_module:tests.test_acceptance_builder"></span></td></tr>
+<tr><td><code>tests/test_acceptance_builder.py</code></td><td>PythonSymbolTests、JavaScriptSymbolTests、PlaceholderTests、PathGuardTests、CliAndBuildTests、ColumnLayoutTests、RepositoryDriftGuardTests（測試文件建置器）</td><td><span data-fact="tests_module:tests.test_acceptance_builder"></span></td></tr>
+<tr><td><code>tests/test_facts_guard.py</code></td><td>FactsGuardTests、RunCaptureFactsTests（測試拒絕過期測試統計的守門程式）</td><td><span data-fact="tests_module:tests.test_facts_guard"></span></td></tr>
 </tbody>
 </table>
+
+<p>上表各模組的測試數加總，即為上方所列的完整測試套件總數。</p>
 
 <h3>5.2 瀏覽器冒煙測試</h3>
 <p>冒煙測試以 Playwright 內建的無介面 Chromium 執行，覆蓋志工與隊長的主要操作（結果檔：<code>.tmp-verify/ui-smoke/report.txt</code>）。最後結果為 9 項通過、0 項失敗、1 項略過。</p>
