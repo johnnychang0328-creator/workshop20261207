@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import tempfile
 from pathlib import Path
+from typing import Callable
 
 from vsched import db, seed
 
@@ -15,7 +16,16 @@ DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 SLOT_AM = "上午 08:30–12:00"
 SLOT_PM = "下午 13:30–17:00"
 
+# Fixed "now" for tests. Sample shifts start on 2026-12-14, so any wall-clock-based test
+# would start failing once that date passes. Tests inject this clock instead.
+FIXED_NOW = "2026-12-08 10:00:00"
+
 _TEMP_DIRS: list[str] = []
+
+
+def fixed_clock(value: str = FIXED_NOW) -> Callable[[], str]:
+    """Return a zero-argument clock that always returns `value` ("YYYY-MM-DD HH:MM:SS")."""
+    return lambda: value
 
 
 def _cleanup_temp_dirs() -> None:

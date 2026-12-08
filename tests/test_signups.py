@@ -463,5 +463,268 @@ class SignUpClockTests(unittest.TestCase):
         self.assertEqual(second_waiter["position"], 2)
 
 
+def _at(now):
+    """Return a zero-argument clock that always returns `now`."""
+    return lambda: now
+
+
+def _signup_rows(conn):
+    return [dict(row) for row in conn.execute("SELECT * FROM signups ORDER BY id").fetchall()]
+
+
+# S001 is 2026-12-14 上午 08:30–12:00 and S002 is 2026-12-14 下午 13:30–17:00 in the seeded data.
+
+
+class StartDeadlineSignUpTests(_SignupTestCase):
+    """Spec D1: a volunteer cannot sign up for a shift that has started."""
+
+    def _volunteer_sign_up(self, volunteer_id, shift_id, now):
+        return _signups().sign_up(
+            self.conn, volunteer_id, shift_id, source="web", enforce_start=True, clock=_at(now)
+        )
+
+    def test_morning_sign_up_allowed_one_second_before_start(self):
+        result = self._volunteer_sign_up("V001", "S001", "2026-12-14 08:29:59")
+
+        self.assertEqual(result["status"], "confirmed")
+
+    def test_morning_sign_up_rejected_at_exact_start(self):
+        with self.assertRaises(RuleError) as cm:
+            self._volunteer_sign_up("V001", "S001", "2026-12-14 08:30:00")
+
+        self.assertEqual(cm.exception.code, "SHIFT_STARTED")
+        self.assertEqual(cm.exception.status, 409)
+        self.assertEqual(cm.exception.message, "班別已開始，無法報名")
+        count = self.conn.execute("SELECT COUNT(*) FROM signups WHERE volunteer_id = 'V001'").fetchone()[0]
+        self.assertEqual(count, 0)
+
+    def test_afternoon_sign_up_allowed_one_second_before_start(self):
+        result = self._volunteer_sign_up("V001", "S002", "2026-12-14 13:29:59")
+
+        self.assertEqual(result["status"], "confirmed")
+
+    def test_afternoon_sign_up_rejected_at_exact_start(self):
+        with self.assertRaises(RuleError) as cm:
+            self._volunteer_sign_up("V001", "S002", "2026-12-14 13:30:00")
+
+        self.assertEqual(cm.exception.code, "SHIFT_STARTED")
+
+    def test_captain_sign_up_is_not_restricted_after_start(self):
+        result = _signups().sign_up(
+            self.conn, "V001", "S001", source="captain", clock=_at("2026-12-14 09:00:00")
+        )
+        explicit_off = _signups().sign_up(
+            self.conn, "V002", "S001", source="captain", enforce_start=False, clock=_at("2026-12-14 09:00:00")
+        )
+
+        self.assertEqual(result["status"], "confirmed")
+        self.assertEqual(explicit_off["status"], "confirmed")
+
+    def test_started_check_comes_before_suspension(self):
+        with self.assertRaises(RuleError) as cm:
+            self._volunteer_sign_up("V011", "S001", "2026-12-14 08:30:00")
+
+        self.assertEqual(cm.exception.code, "SHIFT_STARTED")
+
+    def test_unknown_shift_is_checked_before_start(self):
+        with self.assertRaises(RuleError) as cm:
+            self._volunteer_sign_up("V001", "S999", "2026-12-15 09:00:00")
+
+        self.assertEqual(cm.exception.code, "UNKNOWN_SHIFT")
+
+    def test_unparseable_slot_is_treated_as_not_started(self):
+        add_shift(self.conn, "S950", "2026-12-14", "全天", "測試崗位", 3)
+
+        result = self._volunteer_sign_up("V001", "S950", "2026-12-14 23:59:59")
+
+        self.assertEqual(result["status"], "confirmed")
+
+    def test_rejected_sign_up_leaves_no_row_and_promotes_nobody(self):
+        self._fill_s900_with_three_confirmed_and_two_waitlist()
+        before = _signup_rows(self.conn)
+
+        with self.assertRaises(RuleError) as cm:
+            self._volunteer_sign_up("V006", "S900", "2026-12-20 08:30:00")
+
+        self.assertEqual(cm.exception.code, "SHIFT_STARTED")
+        self.assertEqual(_signup_rows(self.conn), before)
+
+
+class StartDeadlineCancelTests(_SignupTestCase):
+    """Spec D1: a volunteer cannot cancel a sign-up on a shift that has started."""
+
+    def _volunteer_cancel(self, signup_id, volunteer_id, now):
+        return _signups().cancel(
+            self.conn,
+            signup_id,
+            actor_role="volunteer",
+            actor_id=volunteer_id,
+            enforce_start=True,
+            clock=_at(now),
+        )
+
+    def test_volunteer_cancel_allowed_one_second_before_start(self):
+        signup = self._sign_up("V001", "S001")
+
+        outcome = self._volunteer_cancel(signup["id"], "V001", "2026-12-14 08:29:59")
+
+        self.assertEqual(outcome["cancelled"]["status"], "cancelled")
+        self.assertEqual(self._status(signup["id"]), "cancelled")
+
+    def test_volunteer_cancel_rejected_at_exact_start(self):
+        signup = self._sign_up("V001", "S001")
+
+        with self.assertRaises(RuleError) as cm:
+            self._volunteer_cancel(signup["id"], "V001", "2026-12-14 08:30:00")
+
+        self.assertEqual(cm.exception.code, "SHIFT_STARTED")
+        self.assertEqual(cm.exception.status, 409)
+        self.assertEqual(cm.exception.message, "班別已開始，無法取消")
+        self.assertEqual(self._status(signup["id"]), "confirmed")
+
+    def test_captain_cancel_is_not_restricted_after_start(self):
+        signup = self._sign_up("V001", "S001")
+
+        _signups().cancel(
+            self.conn, signup["id"], actor_role="captain", actor_id="captain", clock=_at("2026-12-14 09:00:00")
+        )
+
+        self.assertEqual(self._status(signup["id"]), "cancelled")
+
+    def test_rejected_cancel_promotes_nobody_and_changes_nothing(self):
+        results = self._fill_s900_with_three_confirmed_and_two_waitlist()
+        before = _signup_rows(self.conn)
+
+        with self.assertRaises(RuleError) as cm:
+            self._volunteer_cancel(results[1]["id"], "V002", "2026-12-20 08:30:00")
+
+        self.assertEqual(cm.exception.code, "SHIFT_STARTED")
+        self.assertEqual(_signup_rows(self.conn), before)
+
+    def test_already_cancelled_is_checked_before_start(self):
+        signup = self._sign_up("V001", "S001")
+        _signups().cancel(self.conn, signup["id"], actor_role="captain", actor_id="captain")
+
+        with self.assertRaises(RuleError) as cm:
+            self._volunteer_cancel(signup["id"], "V001", "2026-12-14 09:00:00")
+
+        self.assertEqual(cm.exception.code, "ALREADY_CANCELLED")
+
+    def test_forbidden_is_checked_before_start(self):
+        signup = self._sign_up("V001", "S001")
+
+        with self.assertRaises(RuleError) as cm:
+            self._volunteer_cancel(signup["id"], "V002", "2026-12-14 09:00:00")
+
+        self.assertEqual(cm.exception.code, "FORBIDDEN")
+
+
+class StartDeadlineClockTests(_SignupTestCase):
+    """Spec D2: the clock is read once, inside the write transaction, and its value is shared."""
+
+    def test_sign_up_reads_clock_once_inside_transaction(self):
+        calls = []
+
+        def clock():
+            calls.append(self.conn.in_transaction)
+            return "2026-12-08 10:00:00"
+
+        _signups().sign_up(self.conn, "V001", "S001", source="web", clock=clock)
+
+        self.assertEqual(calls, [True])
+
+    def test_sign_up_with_explicit_created_at_still_reads_clock_once(self):
+        calls = []
+
+        def clock():
+            calls.append(self.conn.in_transaction)
+            return "2026-12-08 10:00:00"
+
+        _signups().sign_up(
+            self.conn, "V001", "S001", source="web", created_at="2026-12-01 09:00:00", clock=clock
+        )
+
+        self.assertEqual(calls, [True])
+
+    def test_cancel_reads_clock_once_inside_transaction(self):
+        signup = self._sign_up("V001", "S001")
+        calls = []
+
+        def clock():
+            calls.append(self.conn.in_transaction)
+            return "2026-12-08 10:00:00"
+
+        _signups().cancel(
+            self.conn, signup["id"], actor_role="volunteer", actor_id="V001", enforce_start=True, clock=clock
+        )
+
+        self.assertEqual(calls, [True])
+
+    def test_clock_value_becomes_created_at_when_not_supplied(self):
+        result = _signups().sign_up(self.conn, "V001", "S001", source="web", clock=_at("2026-12-08 10:00:00"))
+
+        stored = self.conn.execute("SELECT created_at FROM signups WHERE id = ?", (result["id"],)).fetchone()[0]
+        self.assertEqual(result["created_at"], "2026-12-08 10:00:00")
+        self.assertEqual(stored, "2026-12-08 10:00:00")
+
+    def test_supplied_created_at_is_kept_and_clock_drives_the_start_check(self):
+        with self.assertRaises(RuleError) as cm:
+            _signups().sign_up(
+                self.conn,
+                "V001",
+                "S001",
+                source="web",
+                created_at="2026-12-01 09:00:00",
+                enforce_start=True,
+                clock=_at("2026-12-14 08:30:00"),
+            )
+        self.assertEqual(cm.exception.code, "SHIFT_STARTED")
+
+        result = _signups().sign_up(
+            self.conn,
+            "V001",
+            "S001",
+            source="web",
+            created_at="2026-12-01 09:00:00",
+            enforce_start=True,
+            clock=_at("2026-12-14 08:29:59"),
+        )
+        self.assertEqual(result["created_at"], "2026-12-01 09:00:00")
+
+
+class EndedFlagTests(_SignupTestCase):
+    """Spec D1: `ended` is True when the clock time is at or after the shift start."""
+
+    def test_list_shifts_ended_before_between_and_after_two_shifts_of_one_day(self):
+        cases = {
+            "2026-12-13 23:59:59": {"S001": False, "S002": False},
+            "2026-12-14 08:00:00": {"S001": False, "S002": False},
+            "2026-12-14 12:00:00": {"S001": True, "S002": False},
+            "2026-12-14 17:00:00": {"S001": True, "S002": True},
+        }
+        for now, expected in cases.items():
+            with self.subTest(now=now):
+                by_volunteer = {
+                    s["id"]: s for s in _signups().list_shifts_for_volunteer(self.conn, "V001", clock=_at(now))
+                }
+                captain_view = {
+                    s["id"]: s for s in _signups().list_shifts_for_volunteer(self.conn, clock=_at(now))
+                }
+                for shift_id, ended in expected.items():
+                    self.assertIs(by_volunteer[shift_id]["ended"], ended)
+                    self.assertIs(captain_view[shift_id]["ended"], ended)
+
+    def test_list_for_volunteer_ended_flag_per_signup(self):
+        self._sign_up("V001", "S001")
+        self._sign_up("V001", "S002")
+
+        items = _signups().list_for_volunteer(self.conn, "V001", clock=_at("2026-12-14 12:00:00"))
+
+        self.assertEqual(
+            {item["shift"]["id"]: item["ended"] for item in items},
+            {"S001": True, "S002": False},
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

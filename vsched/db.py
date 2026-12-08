@@ -45,6 +45,14 @@ CREATE TABLE IF NOT EXISTS attendance(
     result TEXT NOT NULL CHECK(result IN ('出席','缺席')),
     UNIQUE(date, slot, volunteer_id)
 );
+CREATE TABLE IF NOT EXISTS attendance_unknown(
+    id TEXT PRIMARY KEY,
+    date TEXT NOT NULL,
+    slot TEXT NOT NULL,
+    volunteer_id TEXT NOT NULL,
+    result TEXT NOT NULL CHECK(result IN ('出席','缺席')),
+    UNIQUE(date, slot, volunteer_id)
+);
 CREATE TABLE IF NOT EXISTS suspension_lifts(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     volunteer_id TEXT NOT NULL REFERENCES volunteers(id),

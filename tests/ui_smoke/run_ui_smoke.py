@@ -28,6 +28,9 @@ from vsched.server import make_server, reconfigure_stdio  # noqa: E402
 RUNNER = PROJECT_ROOT / "tests" / "ui_smoke" / "run.mjs"
 OUT_DIR = PROJECT_ROOT / ".tmp-verify" / "ui-smoke"
 NODE_TIMEOUT_SECONDS = 240
+# Server clock for the run. Shifts starting at or before this time are ended (for example
+# S001, 2026-12-14 上午). Fixed so the result does not depend on the wall clock.
+SMOKE_NOW = "2026-12-14 09:00:00"
 
 
 def _as_text(value: bytes | str | None) -> str:
@@ -42,7 +45,7 @@ def _run_node(base_url: str, env: dict[str, str]) -> int:
     """Run run.mjs in the foreground and echo its output. Returns node's exit code."""
     try:
         completed = subprocess.run(
-            ["node", str(RUNNER), base_url, str(OUT_DIR)],
+            ["node", str(RUNNER), base_url, str(OUT_DIR), SMOKE_NOW],
             cwd=str(PROJECT_ROOT),
             capture_output=True,
             text=True,
@@ -76,7 +79,7 @@ def main() -> int:
     env = {k: v for k, v in os.environ.items() if k != "PLAYWRIGHT_BROWSERS_PATH"}
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        server = make_server("127.0.0.1", 0, Path(tmp) / "ui.db")
+        server = make_server("127.0.0.1", 0, Path(tmp) / "ui.db", clock=lambda: SMOKE_NOW)
         thread = threading.Thread(
             target=server.serve_forever, name="vsched-ui-smoke", daemon=True
         )

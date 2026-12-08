@@ -2,11 +2,11 @@
 
 醫院志工隊的離線排班網頁。志工可以在網頁上報名與取消班別。隊長可以看人手缺口、匯入紙本報名、處理缺席停權、計算服務時數並匯出 CSV。系統只使用 Python 標準函式庫與 SQLite，不需要安裝套件，也不連接外部網路。
 
-設計決策與需求見 `.kiro/specs/2026-12-07-volunteer-scheduling/spec.md` 與 `decisions.md`。
+設計決策與需求見 `.kiro/specs/2026-12-07-volunteer-scheduling/spec.md` 與 `decisions.md`。PM 第一輪回覆後的規則調整（報名截止時間、未知志工、時數欄位）見 `.kiro/specs/2026-12-08-pm-feedback-round1/spec.md` 與 `decisions.md`。
 
 ## 1. 功能與畫面
 
-**志工畫面**：依日期列出班別，顯示已報人數、名額與我的狀態。可以報名、取消，也能看「我的報名」。名額滿時自動排候補，並顯示候補順位。
+**志工畫面**：依日期列出班別，顯示已報人數、名額與我的狀態。可以報名、取消，也能看「我的報名」。名額滿時自動排候補，並顯示候補順位。報名與取消只能在班別開始前進行。班別開始後，該班別顯示為「已結束」，沒有任何操作按鈕（見第 4 節）。
 
 未報名、有空位且沒有時段衝突的班別只顯示「報名」按鈕，沒有狀態標籤。額滿時按鈕為「排候補」。規格文字中的「可報名」僅指描述用語，畫面上沒有這個標籤。
 
@@ -18,10 +18,10 @@
 | 人手不足的班別 | 總覽 | 每班顯示「缺 N 人」，可勾選「只看人手不足」。 |
 | 紙本報名匯入 | 紙本匯入 | 上傳 CSV，或按「匯入示範資料」。每列套用報名規則，被拒絕的列會列出原因。 |
 | 缺席停權與解除 | 志工與停權 | 缺席達 2 次即停權。隊長填寫原因後可解除，解除紀錄會保留。 |
-| 服務時數報表 | 時數報表 | 每位志工的出席次數、缺席次數與服務時數，可依月份篩選。 |
+| 服務時數報表 | 時數報表 | 每位志工的出席次數、缺席次數與服務時數，可依月份篩選。名冊外的志工編號列在合計之後，標為「未知志工」。 |
 | CSV 匯出 | 匯出 | 下載「總覽」、「報名名單」與「時數報表」三個檔案。 |
 
-隊長也可以替志工報名（代為報名，表單在「總覽」頁）。代為報名使用同一套規則，來源記為「隊長代報」。
+隊長也可以替志工報名（代為報名，表單在「總覽」頁）。代為報名使用同一套規則，來源記為「隊長代報」。隊長代報與代取消不受班別開始時間限制（見第 4 節）。
 
 ## 2. 快速開始
 
@@ -60,8 +60,9 @@ python app.py --db D:\vsched-data\volunteer.db
 - 26 個班別（`shifts.json`）
 - 104 筆出席紀錄（`attendance_nov.json` 共 108 筆，扣除下列 4 筆資料問題）
 - 4 筆資料問題：A105、A106、A107 是重複紀錄，A108 的志工 V031 不在名冊。這些問題列在「紙本匯入」頁。
+- 1 筆未知志工出勤：A108（V031，2026-11-18，缺席）同時存入 `attendance_unknown` 表，並列於時數報表的「未知志工」。
 
-資料只載入一次。之後重新啟動不會再次載入。`data/paper_signups.csv` 不會自動匯入，需要隊長按「匯入示範資料」。
+資料庫只在第一次建立時寫入示範資料。之後每次啟動，程式都會讀取 `data/volunteers.json` 與 `data/attendance_nov.json`，並補上缺少的未知志工出勤紀錄。既有資料庫不需要 `--reset`。若這兩個檔案缺少或格式錯誤，啟動會失敗並以非零結束碼結束，不會寫入任何資料。`data/paper_signups.csv` 不會自動匯入，需要隊長按「匯入示範資料」。
 
 ## 3. 重設資料：`--reset`
 
@@ -90,10 +91,25 @@ python app.py --reset
 
 1. 志工不存在：`UNKNOWN_VOLUNTEER`（404）。
 2. 班別不存在：`UNKNOWN_SHIFT`（404）。
-3. 志工被停權：`SUSPENDED`（403）。錯誤訊息會列出缺席日期，例如「……因缺席紀錄過多已被停權，無法報名。缺席日期：2026-11-04 下午 13:30–17:00、2026-11-06 下午 13:30–17:00」。
-4. 已報名此班別：`DUPLICATE_SIGNUP`（409）。
-5. 同一日期與時段已報名其他班別：`SLOT_CONFLICT`（409）。
-6. 名額未滿則確認，否則排候補。
+3. 班別已開始（只限志工身分）：`SHIFT_STARTED`（409）。見下一節。
+4. 志工被停權：`SUSPENDED`（403）。錯誤訊息會列出缺席日期，例如「……因缺席紀錄過多已被停權，無法報名。缺席日期：2026-11-04 下午 13:30–17:00、2026-11-06 下午 13:30–17:00」。
+5. 已報名此班別：`DUPLICATE_SIGNUP`（409）。
+6. 同一日期與時段已報名其他班別：`SLOT_CONFLICT`（409）。
+7. 名額未滿則確認，否則排候補。
+
+### 報名與取消的截止時間
+
+志工只能在班別開始時間之前報名與取消。班別的開始時間取自班別時段字串（上午為 08:30，下午為 13:30），以伺服器的本地時間判斷。正好在開始時間那一刻，班別已結束。
+
+- 報名或取消已開始的班別，回傳 409 `SHIFT_STARTED`，訊息為「班別已開始，無法報名」或「班別已開始，無法取消」。
+- 取消時，先檢查報名是否存在、是否已取消、是否為本人，再檢查班別是否已開始。
+- 志工畫面對已結束的班別顯示「已結束」，並隱藏報名、取消與排候補按鈕。志工自己的狀態（已報名、候補第 N 位）仍會顯示。「我的報名」列表本身沒有取消按鈕，取消只能在班別卡片上進行。
+- `/api/shifts` 與 `/api/my/signups` 的每一筆資料都有 `ended` 欄位，`true` 表示已結束。
+- 限制只適用於 `volunteer` 身分，並在伺服器執行。隱藏按鈕只是介面的便利，不是規則本身。
+- 下列操作不受開始時間限制（PM 假設 A1、A2，尚待 PM 確認）：
+  - 隊長代志工報名與代志工取消。
+  - 紙本匯入（來源為 `paper`）。
+  - 候補遞補，包括隊長取消已確認的報名後的遞補，以及解除停權後的遞補。
 
 ### 缺席停權與去重
 
@@ -107,13 +123,13 @@ python app.py --reset
 | V010 | A005 與 A105 為相同的 2026-11-03 上午缺席紀錄 | 計為 1 次，不停權。第 10 列（S003）可以報名。 |
 | V031 | A108 的志工不在名冊 | 排除於計數之外，並記入資料問題。 |
 
-**去重發生在載入資料時，不在計數函式裡。** `vsched/seed.py` 第 75–79 行只保留每組（日期、時段、志工）的第一筆紀錄，其餘寫入 `data_issues`。`vsched/db.py` 第 46 行的 `UNIQUE(date, slot, volunteer_id)` 也會拒絕重複資料。`vsched/rules.py` 的 `absences()`（第 13 行）則計算資料庫中的每一列。
+**去重發生在載入資料時，不在計數函式裡。** `vsched/seed.py` 第 92–96 行只保留每組（日期、時段、志工）的第一筆紀錄，其餘寫入 `data_issues`。`vsched/db.py` 第 46 行的 `UNIQUE(date, slot, volunteer_id)` 也會拒絕重複資料。`vsched/rules.py` 的 `absences()`（第 13 行）則計算資料庫中的每一列。
 
 #### 改為原始計數（不去重）
 
 要改成直接計算每一筆缺席紀錄，請做以下三步：
 
-1. `vsched/seed.py`：刪除第 75–78 行的 `if key in kept_by_key:` 區塊，並刪除第 79 行的 `kept_by_key[key] = rid`。
+1. `vsched/seed.py`：刪除 `if key in kept_by_key:` 區塊（第 92 行起，包含寫入 `data_issues` 的那一段），並刪除 `kept_by_key[key] = rid`（第 96 行）。
 2. `vsched/db.py`：刪除第 46 行的 `UNIQUE(date, slot, volunteer_id)`，並把第 45 行結尾的逗號去掉。否則重複的紀錄寫入資料庫時會失敗。
 3. 用 `python app.py --reset` 重建資料庫。已存在的資料庫仍保留舊的表格限制，只有新建立的資料庫會套用修改。
 
@@ -141,6 +157,7 @@ python app.py --reset
 - 候補順序依 `created_at`，相同時再依 `id`。`created_at` 是伺服器的本地時間，精確到秒。紙本匯入則使用「登記時間」。
 - 已確認的報名被取消時，系統會找出候補中第一位未被停權的志工，改為已確認，並寫入 `promoted_at`。
 - 被停權的候補者會被跳過，保留候補狀態。
+- 班別已開始後，隊長取消已確認的報名，仍會遞補候補第一位（見上節，A2）。
 - 取消候補不會遞補任何人。
 - 志工被停權後，既有的報名不會自動取消。這些報名會列在總覽的 `suspended_signups` 中，供隊長查看。
 
@@ -159,7 +176,7 @@ python app.py --reset
 ### 匯入規則
 
 - 系統依「登記時間」、再依「列號」排序後逐列處理，不是依檔案順序。
-- 每列都經過與網頁相同的報名規則（`signups.sign_up`，來源為 `paper`）。
+- 每列都經過與網頁相同的報名規則（`signups.sign_up`，來源為 `paper`），但不受班別開始時間限制（PM 假設 A1，尚待確認）。
 - 被拒絕的列不會寫入資料庫。拒絕訊息會附上原始列號。
 - 整個檔案在同一個交易中完成。發生非預期錯誤時，整批回復，不會留下部分資料。
 - 欄位為空白或登記時間格式錯誤時，代碼為 `INVALID_ROW`，該列被拒絕。
@@ -190,6 +207,7 @@ python app.py --reset
 
 - 每筆出席紀錄的時數由班別時段字串計算（`reports.parse_slot_hours`）。`上午 08:30–12:00` 與 `下午 13:30–17:00` 都是 3.5 小時。
 - 缺席紀錄不計時數。
+- 名冊外的志工編號會另列在報表的「未知志工」，附說明「以下志工編號不在名冊中，請確認」。目前只有 V031 一筆（出席 0、缺席 1、0 小時）。未知志工不計入合計列，合計只含名冊內的志工（PM 假設 A3，尚待確認）。
 - 時數報表可用 `month=YYYY-MM` 篩選。格式錯誤時回傳 400。
 
 ### CSV 匯出
@@ -198,7 +216,9 @@ python app.py --reset
 |---|---|
 | `overview.csv` | 每個班別的確認人數、候補、缺額與狀態 |
 | `signups.csv` | 有效報名名單，含候補順位與來源 |
-| `hours.csv` | 每位志工的出席次數、缺席次數與時數，最後一列為「合計」 |
+| `hours.csv` | 每位名冊志工的出席次數、缺席次數與服務時數，接著是「合計」列（只含名冊內志工），最後是未知志工列（姓名為「未知志工（不在名冊）」，隊伍空白） |
+
+`hours.csv` 的標題列為 `編號, 姓名, 隊伍, 出席次數, 缺席次數, 服務時數`。舊版為 `志工編號, 姓名, 隊別, 出席次數, 缺席次數, 服務時數`。若有試算表或程式依賴舊標題，需要一併更新。「缺席次數」是 PM 未列出的額外欄位，保留它是為了讓只有缺席紀錄的志工（例如 V031）不會顯示成 0 次 0 小時（PM 假設 A4）。
 
 - 檔案為 UTF-8，開頭有 BOM，讓 Excel 正確顯示中文。換行為 CRLF。
 - 防止公式注入：儲存格文字在忽略開頭的空白、定位字元與換行之後，若第一個字元為 `=`、`+`、`-` 或 `@`，前面會加上單引號 `'`。數字不加單引號。
@@ -221,15 +241,15 @@ python app.py --reset
 | 方法 | 路徑 | 角色 | 說明 |
 |---|---|---|---|
 | GET | `/api/identities` | 不需要 | 名冊與身分列表。公開，見第 8 節。 |
-| GET | `/api/shifts` | 任一 | 所有班別與人數。志工身分會附上 `my`。 |
-| POST | `/api/signups` | 任一 | 內容 `{"volunteer_id", "shift_id"}`。志工只能替自己報名。隊長可替任何志工報名。 |
-| POST | `/api/signups/{id}/cancel` | 任一 | 取消報名。本人或隊長可取消。回傳 `{cancelled, promoted}`。 |
-| GET | `/api/my/signups` | 志工 | 我的有效報名與候補順位。 |
+| GET | `/api/shifts` | 任一 | 所有班別與人數，每筆含 `ended`。志工身分會附上 `my`。 |
+| POST | `/api/signups` | 任一 | 內容 `{"volunteer_id", "shift_id"}`。志工只能替自己報名，且只能在班別開始前（見第 4 節）。隊長可替任何志工報名。 |
+| POST | `/api/signups/{id}/cancel` | 任一 | 取消報名。本人或隊長可取消；本人取消須在班別開始前。回傳 `{cancelled, promoted}`。 |
+| GET | `/api/my/signups` | 志工 | 我的有效報名與候補順位，每筆含 `ended`。 |
 | GET | `/api/captain/overview?only_short=1` | 隊長 | 班別總覽、摘要與 `suspended_signups`。 |
 | GET | `/api/captain/shifts/{id}/roster` | 隊長 | 班別的已確認與候補名單。 |
 | GET | `/api/captain/volunteers` | 隊長 | 志工名冊、停權狀態與解除紀錄。 |
 | POST | `/api/captain/suspensions/{vid}/lift` | 隊長 | 內容 `{"reason": "……"}`。回傳 `{lift, promoted}`。 |
-| GET | `/api/captain/hours?month=2026-11` | 隊長 | 時數報表。 |
+| GET | `/api/captain/hours?month=2026-11` | 隊長 | 時數報表。回傳 `rows`（名冊內志工）、`totals`（合計，只含名冊內志工）、`skipped_slots`，以及 `unknown`（未知志工列表，每筆含 `volunteer_id`、`name`、`team`、`attended`、`absent`、`hours`）。 |
 | POST | `/api/captain/import/paper` | 隊長 | 請求內容為原始 CSV 文字。伺服器不檢查 Content-Type。 |
 | POST | `/api/captain/import/paper/sample` | 隊長 | 匯入 `data/paper_signups.csv`。 |
 | GET | `/api/captain/import/history` | 隊長 | 匯入紀錄，不含完整報告。 |
@@ -249,7 +269,7 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/api/signups `
   -ContentType 'application/json' -Body '{"volunteer_id":"V001","shift_id":"S001"}'
 ```
 
-其他錯誤代碼：`BAD_HOST`（403）、`NOT_FOUND`（404）、`METHOD_NOT_ALLOWED`（405）、`PAYLOAD_TOO_LARGE`（413）、`BUSY`（503，資料庫忙碌超過 5 秒）、`INTERNAL`（500，只回傳固定訊息，詳細錯誤寫在伺服器的 stderr）。
+其他錯誤代碼：`BAD_HOST`（403）、`NOT_FOUND`（404）、`METHOD_NOT_ALLOWED`（405）、`PAYLOAD_TOO_LARGE`（413）、`SHIFT_STARTED`（409，班別已開始）、`BUSY`（503，資料庫忙碌超過 5 秒）、`INTERNAL`（500，只回傳固定訊息，詳細錯誤寫在伺服器的 stderr）。
 
 ## 8. 安全與部署
 
@@ -259,16 +279,27 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/api/signups `
 2. **不要把 `--host` 改成非本機位址（例如 `0.0.0.0`）。** 同一網路上的每台裝置都會取得隊長權限，可以讀取、匯出、取消任何報名、解除停權與匯入資料，而且沒有密碼。不要用在醫院、共用或訪客網路。
 3. **`/api/identities` 是公開的。** 不需要任何標頭，就會回傳整份名冊（姓名與隊別）給能連到埠號的人。
 4. **Host 標頭檢查。** 伺服器只接受 `localhost`、IP 位址（IPv4 或 IPv6）作為 Host。其他名稱（例如 `mypc.local`）會回傳 403 `BAD_HOST`。請使用 `http://localhost:8000/` 或 `http://127.0.0.1:8000/`。這項檢查用來防止 DNS rebinding。因為身分只靠標頭判斷，攻擊者網站若能把自己的網域指向 127.0.0.1，就能假冒本機請求。
-5. **個人資料不可進入 git。** `var/` 與 `*.bak-*` 備份已列入 `.gitignore`。`data/` 內目前的志工姓名是虛構資料，而 `data/` 不在忽略清單中，會被 git 追蹤。首次載入只讀取 `data/`，沒有命令列參數可以改變來源。要使用真實名冊，必須替換 `data/` 內的檔案，因此請勿把真實名冊提交到 git。
+5. **個人資料不可進入 git。** `var/` 與 `*.bak-*` 備份已列入 `.gitignore`。`data/` 內目前的志工姓名是虛構資料，而 `data/` 不在忽略清單中，會被 git 追蹤。每次啟動都會讀取 `data/` 內的 `volunteers.json` 與 `attendance_nov.json`，沒有命令列參數可以改變來源。要使用真實名冊，必須替換 `data/` 內的檔案，因此請勿把真實名冊提交到 git。
 6. **`--reset` 只能在沒有其他伺服器使用同一資料庫時執行。** 見第 3 節。
 7. **輸入限制。** 請求內容上限 1 MB。每次匯入上限 5,000 列。
 8. **沒有 socket timeout。** 慢速或閒置的連線會一直佔用執行緒與連線。因此本系統只適合單機使用，不可對區域網路或網際網路開放。
+
+### 報名截止規則的限制
+
+以下限制是第 4 節截止規則的已知範圍，請在使用前閱讀：
+
+1. 截止規則的可信度與身分標頭相同。伺服器只看 `X-Role` 標頭，能連到埠號的人可以送出 `X-Role: captain`，繞過開始時間的限制，與其他隊長操作一樣。截止規則不是登入或權限控制。
+2. 隊長代報與代取消、紙本匯入、以及各種遞補（隊長取消後的遞補與解除停權後的遞補）刻意不受開始時間限制（PM 假設 A1、A2，尚待確認）。志工身分無法觸發這些操作。
+3. 截止時間以伺服器本機的時鐘與時區為準，沒有時間伺服器，也沒有處理日光節約時間。時鐘錯誤會讓班別提早或延後結束。正式執行時一律使用真實時鐘；只有測試與冒煙測試會在程序內注入固定時間，任何網路請求都無法改變時鐘。
+4. 時段字串無法解析出 `HH:MM` 開始時間時，該班別視為未結束，報名與取消不會被截止規則擋下。班別只在第一次建立資料庫時由 `data/shifts.json` 載入。修改資料檔時要特別小心。
+5. 每次啟動都會讀取 `data/volunteers.json` 與 `data/attendance_nov.json`，即使資料庫已存在。檔案缺少或格式錯誤時，啟動失敗，不改變任何資料。未知志工紀錄以 `INSERT OR IGNORE` 寫入，重複啟動不會新增資料。它使用 JSON 檔中的名冊，而不是資料庫 `volunteers` 表中的名冊；若兩者不一致，同一位志工可能同時出現在名冊列與未知志工列。
+6. 未知志工的編號、出勤日期與班別是個人資料，存放於 `var/volunteer.db` 的 `attendance_unknown` 表。只有隊長在時數報表與時數 CSV 中看得到，志工看不到。
 
 其他實作上的保護：
 
 - 所有 SQL 都使用 `?` 參數，不拼接使用者輸入。
 - 前端以 `textContent` 顯示資料，不使用 `innerHTML`。
-- 靜態檔案只提供副檔名在允許清單（`.html`、`.js`、`.css`、`.svg`、`.ico`、`.png`、`.txt`）內的檔案。路徑每段必須以英文字母或數字開頭，只能包含英文字母、數字、`.`、`_`、`-`，且不得是 Windows 保留名稱（`CON`、`PRN`、`AUX`、`NUL`、`COM0`–`COM9`、`LPT0`–`LPT9`，不分大小寫）。目前 `static/` 只有 `index.html`、`app.js` 與 `style.css`。
+- 靜態檔案只提供副檔名在允許清單（`.html`、`.js`、`.css`、`.svg`、`.ico`、`.png`、`.txt`）內的檔案。路徑每段必須以英文字母或數字開頭，只能包含英文字母、數字、`.`、`_`、`-`，且不得是 Windows 保留名稱（`CON`、`PRN`、`AUX`、`NUL`、`COM0`–`COM9`、`LPT0`–`LPT9`，不分大小寫）。目前 `static/` 有 `index.html`、`ui.js`、`app.js` 與 `style.css`。
 - 伺服器的 stderr 每個請求只記錄方法、路徑與狀態碼，不記錄請求內容。發生非預期錯誤時，traceback 也會寫到 stderr，但不會回傳給用戶端。
 - 伺服器不設定 CORS 標頭。
 - 停權解除紀錄的 `lifted_by` 固定為 `captain`。因為所有隊長共用同一個身分，系統無法分辨是哪一位隊長操作。
@@ -279,19 +310,21 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/api/signups `
 python -X utf8 -m unittest discover -s tests -t .
 ```
 
-目前結果為 `Ran 157 tests`，最後一行為 `OK`。
+目前結果為 `Ran 200 tests`，最後一行為 `OK`。
 
 | 測試檔 | 測試數 | 涵蓋範圍 |
 |---|---|---|
-| `tests/test_seed.py` | 21 | 首次載入的數量、去重、資料問題、重複載入不變。 |
+| `tests/test_seed.py` | 26 | 首次載入的數量、去重、資料問題、重複載入不變、未知志工出勤的補寫。 |
 | `tests/test_rules.py` | 15 | 缺席計數、停權判斷、解除停權。 |
-| `tests/test_signups.py` | 28 | 報名規則、候補、取消、遞補、並行報名的名額上限。 |
-| `tests/test_reports.py` | 19 | 時段時數、總覽、時數報表、CSV 格式。 |
+| `tests/test_signups.py` | 50 | 報名規則、開始時間邊界（開始前一秒可報名，開始時刻即已結束）、候補、取消、遞補、並行報名的名額上限、`ended` 欄位。 |
+| `tests/test_reports.py` | 24 | 時段時數、總覽、時數報表（含未知志工）、CSV 格式。 |
 | `tests/test_importer.py` | 14 | 紙本匯入的 28、24、4、4 結果、重複匯入、原子性、BAD_CSV。 |
 | `tests/test_app.py` | 34 | 命令列參數、`--reset` 的備份與拒絕、埠號被占用的情況。 |
-| `tests/test_http_e2e.py` | 26 | HTTP 介面、身分、靜態檔案路徑、Host 檢查、請求大小限制、匯出。 |
+| `tests/test_http_e2e.py` | 37 | HTTP 介面、身分、開始時間（409 `SHIFT_STARTED`）、`ended` 欄位、未知志工的時數 JSON 與 CSV、靜態檔案路徑、Host 檢查、請求大小限制、匯出。 |
 
 HTTP 測試會在測試程序內以 `vsched.server.make_server`（埠號 0，綁定 127.0.0.1）啟動伺服器，並在執行緒中服務請求。測試不會執行 `app.py`，也不會開啟瀏覽器。測試使用暫存資料夾，不會寫入 `var/`。
+
+測試的伺服器與領域函式都使用固定時鐘，由 `tests/helpers.py` 的 `fixed_clock()` 提供，固定時間為 `2026-12-08 10:00:00`。示範班別日期在 2026-12-14 之後，若測試使用真實時鐘，會在該日之後因班別已開始而失敗。使用固定時鐘後，測試結果不依賴今天的日期。
 
 ### 瀏覽器冒煙測試
 
@@ -323,7 +356,7 @@ cd ..
 python -X utf8 tests/ui_smoke/run_ui_smoke.py
 ```
 
-啟動程式會在同一個程序內，以暫存資料庫與 loopback 上的空閒埠號啟動伺服器，接著以前景子程序執行 `node tests/ui_smoke/run.mjs`，結束後關閉伺服器。每項檢查輸出一行 `PASS`、`FAIL` 或 `SKIP`，最後一行為 `RESULT:`。有任何 FAIL 時結束碼為 1。截圖寫入 `.tmp-verify/ui-smoke/`。
+啟動程式會在同一個程序內，以暫存資料庫與 loopback 上的空閒埠號啟動伺服器，並注入固定時鐘 `2026-12-14 09:00:00`。此時鐘只用於冒煙測試，讓結果不依賴執行當天的日期。正式執行 `python app.py` 一律使用真實時鐘。啟動程式接著以前景子程序執行 `node tests/ui_smoke/run.mjs`，結束後關閉伺服器。每項檢查輸出一行 `PASS`、`FAIL` 或 `SKIP`，最後一行為 `RESULT:`。有任何 FAIL 時結束碼為 1。截圖寫入 `.tmp-verify/ui-smoke/`。
 
 執行完成後，若不再需要 Playwright，可刪除安裝目錄：
 
@@ -331,19 +364,19 @@ python -X utf8 tests/ui_smoke/run_ui_smoke.py
 Remove-Item -Recurse -Force .tmp-verify\node_modules
 ```
 
-前端 JavaScript 於 2026-12-08 通過 `node --check static/app.js`，並由下列檢查在無介面 Chromium 中執行。
-
-**檢查內容**（2026-12-08 結果：6 PASS、0 FAIL、1 SKIP）：
+**檢查內容**（最近一次結果：8 PASS、0 FAIL、1 SKIP）：
 
 | 編號 | 檢查內容 |
 |---|---|
-| 1 | 志工 V001 報名 S001，再取消，狀態與按鈕正確切換。 |
-| 2 | 停權的志工 V011 報名被拒，警示列出 2026-11-04 與 2026-11-06 兩個缺席日期。 |
+| 1 | 志工 V001 報名 S002（2026-12-14 下午，開放中）後顯示已報名，取消後狀態標籤消失，報名鈕恢復。 |
+| 2 | 停權的志工 V011 報名 S002 時，警示區列出兩個缺席日期 2026-11-04 與 2026-11-06。 |
 | 3 | 隊長：匯入前 26 班都顯示「缺 N 人」；匯入示範資料得 28 筆接受、4 筆拒絕；匯入後摘要為人手不足 19、正常 5、額滿 2；解除停權未填原因會被擋下，填寫後 V011 解除成功。 |
-| 4 | 沒有非本機請求與頁面錯誤；主控台錯誤只有預期的 403（V011 報名）；1024 與 375 px 無頁面層級的水平捲軸；375 px 的總覽表格在自己的捲動區內捲動。 |
+| 4 | 沒有非本機請求與頁面錯誤；非預期的 HTTP 錯誤列表精確等於 `POST /api/signups 403` 與 `POST /api/signups 409`（後者為檢查 7 的刻意請求）；1024 與 375 px 無頁面層級的水平捲軸；375 px 的總覽表格在自己的捲動區內捲動。 |
 | 5 | 志工與隊長畫面在 1024 與 375 px 的四張截圖。 |
-| 6a | S001 額滿時，不在該班的志工看到「● 額滿」，報名按鈕改為「排候補」。 |
+| 6a | S003（2026-12-15 上午，開放中）額滿：顯示「● 額滿」，報名按鈕改為「排候補」。 |
 | 6b | 時段衝突不可報：SKIP。示範資料中沒有兩個同日同時段的班別，因此未在瀏覽器中檢查這個標籤。 |
+| 7 | S001（2026-12-14 上午，已結束）對志工 V001：顯示「已結束」與已報名狀態，沒有任何操作按鈕；頁面以 `fetch` 直接 POST 報名，回傳 409 `SHIFT_STARTED`。 |
+| 8 | 隊長的時數報表列出 V031 未知志工列（出席 0、缺席 1），並顯示「以下志工編號不在名冊中，請確認」。 |
 
 **此測試找到並修正的問題：**
 
@@ -357,7 +390,15 @@ Remove-Item -Recurse -Force .tmp-verify\node_modules
 
 ## 10. 未驗證項目
 
-- **其他未驗證：** Windows 真實檔案系統上靜態路徑結尾為點號（例如 `app.js.`）的行為；`--reset` 與另一個伺服器同時執行時的行為；真實網路上的 Host 檢查（目前只有程序內測試）。
+目前尚未驗證的項目如下：
+
+- **6b 時段衝突不可報標籤**：示範資料沒有同日同時段的班別，瀏覽器中未檢查。
+- **Excel 開啟匯出檔**：CSV 的 BOM 與中文顯示未用 Excel 實測。
+- **其他裝置與真實區域網路**：目前只測試本機連線。
+- **PM-F1 尚未決定**：紙本與線上登記誰優先。目前維持「已確認的線上報名不被取代」，見 `.kiro/specs/2026-12-07-volunteer-scheduling/prd/pm-open-questions.md` 的追問清單。
+
+其他未驗證：Windows 真實檔案系統上靜態路徑結尾為點號（例如 `app.js.`）的行為；`--reset` 與另一個伺服器同時執行時的行為；真實網路上的 Host 檢查（目前只有程序內測試）。
+
 - **已知限制（安全審查的建議項目，尚未修正）：** 沒有 socket timeout；靜態路徑結尾為點號會被接受；若 `-wal` 或 `-shm` 是資料夾，`--reset` 會把它改名而不是拒絕；備份不會自動清理；資料檔的權限沿用上層資料夾的設定，在共用的 Windows 帳號上，其他本機帳號可能讀取 `var/`。
 
 ### 手動檢查清單（冒煙測試未涵蓋）
@@ -374,23 +415,24 @@ Remove-Item -Recurse -Force .tmp-verify\node_modules
 
 - `app.py`：命令列入口。解析參數、呼叫伺服器、處理 `--reset` 與啟動失敗的訊息。
 - `vsched/__init__.py`：套件說明。
-- `vsched/db.py`：SQLite 連線（外鍵、WAL、忙碌等待 5 秒）、資料表定義、交易包裝 `tx`、`now_str`。
+- `vsched/db.py`：SQLite 連線（外鍵、WAL、忙碌等待 5 秒）、資料表定義（含 `attendance_unknown`，存放名冊外志工的出勤）、交易包裝 `tx`、`now_str`。
 - `vsched/errors.py`：`RuleError`，業務錯誤的代碼、訊息與 HTTP 狀態。
-- `vsched/seed.py`：首次載入 `data/`，記錄資料問題。
+- `vsched/seed.py`：首次載入 `data/`，記錄資料問題；每次啟動補寫未知志工出勤（`ensure_unknown_attendance`）。
 - `vsched/rules.py`：缺席計數（`absences`）、停權判斷（`SUSPEND_THRESHOLD`）、解除停權、停權訊息。
-- `vsched/signups.py`：報名（`sign_up`）、取消（`cancel`）、候補遞補（`fill_open_seats`）、我的報名與班別清單。
-- `vsched/reports.py`：時段時數（`parse_slot_hours`）、總覽、名單、時數報表與 CSV 格式化（`to_csv`）。
+- `vsched/signups.py`：報名（`sign_up`）、取消（`cancel`）、開始時間判斷（`SHIFT_STARTED`、`ended`）、候補遞補（`fill_open_seats`）、我的報名與班別清單。
+- `vsched/reports.py`：時段時數（`parse_slot_hours`）、總覽、名單、時數報表（含未知志工 `unknown`）與 CSV 格式化（`to_csv`）。
 - `vsched/importer.py`：紙本 CSV 匯入（`import_paper`）與示範檔載入（`load_sample`）。
-- `vsched/server.py`：HTTP 伺服器與路由、身分與 Host 檢查、靜態檔案、`--reset` 備份、`make_server`、`run`。
-- `static/index.html`：頁面骨架，載入 `style.css` 與 `app.js`。
+- `vsched/server.py`：HTTP 伺服器與路由、身分與 Host 檢查、靜態檔案、`--reset` 備份、`make_server`（固定時鐘注入）、`run`。
+- `static/index.html`：頁面骨架，依序載入 `style.css`、`ui.js`、`app.js`。
+- `static/ui.js`：共用的 DOM 輔助函式與顯示用的標籤函式（例如 `h`、`table`、`endedChip`），以 `textContent` 建立元素。必須在 `app.js` 之前載入。
 - `static/app.js`：前端邏輯。呼叫 API，並以 `textContent` 顯示資料。
 - `static/style.css`：樣式。
 - `tests/__init__.py`：測試套件說明。
-- `tests/helpers.py`：建立測試資料庫與測試班別、志工的輔助函式。
+- `tests/helpers.py`：建立測試資料庫與測試班別、志工的輔助函式，以及固定時鐘 `fixed_clock()`（`FIXED_NOW = 2026-12-08 10:00:00`）。
 - `tests/test_seed.py`、`test_rules.py`、`test_signups.py`、`test_reports.py`、`test_importer.py`、`test_app.py`、`test_http_e2e.py`：見第 9 節。
-- `tests/ui_smoke/run_ui_smoke.py`：瀏覽器冒煙測試的啟動程式，在程序內啟動伺服器並以前景執行 `run.mjs`。
+- `tests/ui_smoke/run_ui_smoke.py`：瀏覽器冒煙測試的啟動程式，在程序內啟動伺服器（注入固定時鐘 `2026-12-14 09:00:00`），並以前景執行 `run.mjs`。
 - `tests/ui_smoke/run.mjs`：以 Playwright 執行的檢查腳本。見第 9 節。
-- `data/volunteers.json`、`shifts.json`、`attendance_nov.json`：示範資料（首次載入來源）。
+- `data/volunteers.json`、`shifts.json`、`attendance_nov.json`：示範資料（首次載入來源；每次啟動都會讀取前兩者與 `attendance_nov.json`）。
 - `data/paper_signups.csv`：紙本報名示範檔。
 - `docs/tech.md`：SDK 與資料檔的研究紀錄。
 - `.gitignore`：忽略執行期產物、資料庫、備份與 `.kiro` 的大型或本機檔案。

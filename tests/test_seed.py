@@ -243,5 +243,79 @@ class TxTests(unittest.TestCase):
         self.assertFalse(self.volunteer_exists("T-4"))
 
 
+class UnknownAttendanceSeedTests(unittest.TestCase):
+    """Unknown-volunteer attendance goes to attendance_unknown, and ensure_unknown_attendance restores it."""
+
+    def setUp(self) -> None:
+        self.conn = helpers.make_db(seed_data=True)
+        self.addCleanup(self.conn.close)
+
+    def count(self, table: str) -> int:
+        return self.conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+
+    def test_real_data_keeps_the_unknown_record_in_attendance_unknown(self) -> None:
+        self.assertEqual(self.count("attendance_unknown"), 1)
+        row = self.conn.execute("SELECT * FROM attendance_unknown").fetchone()
+        self.assertEqual(
+            dict(row),
+            {"id": "A108", "date": "2026-11-18", "slot": helpers.SLOT_AM, "volunteer_id": "V031", "result": "缺席"},
+        )
+
+    def test_deleted_unknown_row_is_restored_by_next_seed_without_new_issues(self) -> None:
+        self.conn.execute("DELETE FROM attendance_unknown")
+        result = seed.seed_if_empty(self.conn, helpers.DATA_DIR)
+        self.assertEqual(result, {"seeded": False})
+        self.assertEqual(self.count("attendance_unknown"), 1)
+        self.assertEqual(self.count("data_issues"), 4)
+        self.assertEqual(self.count("attendance"), 104)
+
+    def test_ensure_inserts_once_then_adds_nothing(self) -> None:
+        self.conn.execute("DELETE FROM attendance_unknown")
+        self.assertEqual(seed.ensure_unknown_attendance(self.conn, helpers.DATA_DIR), 1)
+        self.assertEqual(seed.ensure_unknown_attendance(self.conn, helpers.DATA_DIR), 0)
+        self.assertEqual(self.count("attendance_unknown"), 1)
+        self.assertEqual(self.count("data_issues"), 4)
+
+    def test_duplicate_unknown_record_keeps_first_and_logs_later_copy(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        data_dir = Path(tmp.name) / "data"
+        shutil.copytree(helpers.DATA_DIR, data_dir)
+        path = data_dir / "attendance_nov.json"
+        with path.open(encoding="utf-8") as fh:
+            records = json.load(fh)
+        records.append({"id": "A999", "date": "2026-11-18", "slot": helpers.SLOT_AM,
+                        "volunteer": "V031", "result": "出席"})
+        with path.open("w", encoding="utf-8") as fh:
+            json.dump(records, fh, ensure_ascii=False, indent=2)
+
+        conn = helpers.make_db(seed_data=False)
+        self.addCleanup(conn.close)
+        result = seed.seed_if_empty(conn, data_dir)
+
+        kept = conn.execute("SELECT id, result FROM attendance_unknown").fetchall()
+        self.assertEqual([(r["id"], r["result"]) for r in kept], [("A108", "缺席")])
+        self.assertEqual(result["data_issues"], 5)
+        dup = conn.execute(
+            "SELECT kind FROM data_issues WHERE ref = 'A999'"
+        ).fetchall()
+        self.assertEqual([r["kind"] for r in dup], ["duplicate_attendance"])
+
+    def test_unique_key_and_result_check_on_attendance_unknown(self) -> None:
+        db.init_schema(self.conn)  # a second run must not fail
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.conn.execute(
+                "INSERT INTO attendance_unknown(id, date, slot, volunteer_id, result) "
+                "VALUES ('X1', '2026-11-18', ?, 'V031', '出席')",
+                (helpers.SLOT_AM,),
+            )
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.conn.execute(
+                "INSERT INTO attendance_unknown(id, date, slot, volunteer_id, result) "
+                "VALUES ('X2', '2026-11-19', ?, 'V031', '遲到')",
+                (helpers.SLOT_AM,),
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

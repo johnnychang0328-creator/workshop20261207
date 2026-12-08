@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 
 from vsched import db, rules
@@ -9,6 +10,30 @@ from vsched.errors import RuleError
 
 VALID_SOURCES = ("web", "captain", "paper")
 ACTIVE_STATUSES = ("confirmed", "waitlist")
+_SLOT_START_RE = re.compile(r"\S+\s+(\d{2}):(\d{2})[–-]")
+
+
+def _is_ended(date: str, slot: str, now: str) -> bool:
+    """Return True when the shift on `date` with slot string `slot` has ended by `now`.
+
+    A shift starts at the start time in its slot (`上午 08:30–12:00` starts 08:30 on `date`)
+    and has ended when `now >= start`, so exactly at the start time it is already ended.
+    `now` and the start are both `YYYY-MM-DD HH:MM:SS` text of fixed width, so a plain string
+    comparison orders them correctly. A slot without a parseable start time counts as not ended.
+
+    Args:
+        date: shift date, `YYYY-MM-DD`.
+        slot: slot string from the shift row.
+        now: current time, `YYYY-MM-DD HH:MM:SS`.
+
+    Returns:
+        True when the shift has started at or before `now`.
+    """
+    match = _SLOT_START_RE.match(slot) if isinstance(slot, str) else None
+    if match is None:
+        return False
+    start = f"{date} {match.group(1)}:{match.group(2)}:00"
+    return now >= start
 
 
 def _signup_dict(row: sqlite3.Row) -> dict:
@@ -42,12 +67,41 @@ def sign_up(
     *,
     source: str,
     created_at: str | None = None,
+    enforce_start: bool = False,
+    clock=None,
 ) -> dict:
-    """Register a volunteer for a shift as confirmed or waitlisted, enforcing all sign-up rules atomically."""
+    """Register a volunteer for a shift as confirmed or waitlisted, enforcing all sign-up rules atomically.
+
+    Checks run in this order: UNKNOWN_VOLUNTEER, UNKNOWN_SHIFT, SHIFT_STARTED (only when
+    `enforce_start` is true), SUSPENDED, DUPLICATE_SIGNUP, SLOT_CONFLICT, then capacity.
+
+    Args:
+        conn: open database connection.
+        volunteer_id: id of the volunteer who signs up.
+        shift_id: id of the shift.
+        source: one of VALID_SOURCES ("web", "captain", "paper").
+        created_at: explicit sign-up timestamp. When None, the value read from `clock` is stored.
+        enforce_start: when true, a shift that has started is rejected. The volunteer role
+            sets this; captain actions and the paper import leave it false.
+        clock: zero-argument callable returning "YYYY-MM-DD HH:MM:SS". Defaults to db.now_str.
+            It is called once, inside the write transaction, and that one value drives both
+            the start check and the stored `created_at`.
+
+    Returns:
+        dict with id, volunteer_id, shift_id, status ("confirmed" or "waitlist"), position
+        (1-based waitlist rank, or None), source, and created_at.
+
+    Raises:
+        ValueError: source is not in VALID_SOURCES.
+        RuleError: a rule above is violated. For example SHIFT_STARTED (409) when the shift
+            has started, or SUSPENDED (403). A rejected call writes nothing.
+    """
     if source not in VALID_SOURCES:
         raise ValueError(f"source must be one of {VALID_SOURCES}, got {source!r}")
+    read_clock = clock if clock is not None else db.now_str
     with db.tx(conn):
-        stored_at = created_at if created_at is not None else db.now_str()
+        now = read_clock()
+        stored_at = created_at if created_at is not None else now
         volunteer = conn.execute(
             "SELECT id, name FROM volunteers WHERE id = ?", (volunteer_id,)
         ).fetchone()
@@ -58,6 +112,9 @@ def sign_up(
         ).fetchone()
         if shift is None:
             raise RuleError("UNKNOWN_SHIFT", f"找不到班別：{shift_id}", 404)
+
+        if enforce_start and _is_ended(shift["date"], shift["slot"], now):
+            raise RuleError("SHIFT_STARTED", "班別已開始，無法報名", 409)
 
         status = rules.suspension_status(conn, volunteer_id)
         if status["suspended"]:
@@ -206,10 +263,37 @@ def cancel(
     *,
     actor_role: str,
     actor_id: str,
-    now: str | None = None,
+    enforce_start: bool = False,
+    clock=None,
 ) -> dict:
-    """Cancel a sign-up and promote the next eligible waitlisted volunteer when a confirmed seat is freed."""
+    """Cancel a sign-up and promote the next eligible waitlisted volunteer when a confirmed seat is freed.
+
+    Checks run in this order: NOT_FOUND, ALREADY_CANCELLED, FORBIDDEN (a volunteer may cancel
+    only their own sign-up; a captain may cancel any), then SHIFT_STARTED when `enforce_start`
+    is true.
+
+    Args:
+        conn: open database connection.
+        signup_id: id of the sign-up row to cancel.
+        actor_role: "volunteer" or "captain".
+        actor_id: volunteer id, or "captain" for the captain role.
+        enforce_start: when true, a shift that has started cannot be cancelled. The volunteer
+            role sets this; captain cancellations are not restricted.
+        clock: zero-argument callable returning "YYYY-MM-DD HH:MM:SS". Defaults to db.now_str.
+            It is called once, inside the write transaction. That value is used for the start
+            check, `cancelled_at`, and `promoted_at`.
+
+    Returns:
+        dict with "cancelled" (id, volunteer_id, shift_id, status, cancelled_at, cancelled_by)
+        and "promoted" (the promoted sign-up dict, or None).
+
+    Raises:
+        RuleError: NOT_FOUND (404), ALREADY_CANCELLED (409), FORBIDDEN (403), or
+            SHIFT_STARTED (409). A rejected call changes no rows and promotes nobody.
+    """
+    read_clock = clock if clock is not None else db.now_str
     with db.tx(conn):
+        now = read_clock()
         row = conn.execute("SELECT * FROM signups WHERE id = ?", (signup_id,)).fetchone()
         if row is None:
             raise RuleError("NOT_FOUND", f"找不到報名紀錄：{signup_id}", 404)
@@ -221,7 +305,14 @@ def cancel(
         if not allowed:
             raise RuleError("FORBIDDEN", "沒有權限取消此報名", 403)
 
-        timestamp = now or db.now_str()
+        if enforce_start:
+            shift = conn.execute(
+                "SELECT date, slot FROM shifts WHERE id = ?", (row["shift_id"],)
+            ).fetchone()
+            if _is_ended(shift["date"], shift["slot"], now):
+                raise RuleError("SHIFT_STARTED", "班別已開始，無法取消", 409)
+
+        timestamp = now
         conn.execute(
             "UPDATE signups SET status = 'cancelled', cancelled_at = ?, cancelled_by = ? WHERE id = ?",
             (timestamp, f"{actor_role}:{actor_id}", signup_id),
@@ -244,8 +335,15 @@ def cancel(
     }
 
 
-def list_for_volunteer(conn: sqlite3.Connection, volunteer_id: str) -> list[dict]:
-    """Return a volunteer's active (confirmed or waitlisted) sign-ups ordered by shift date and slot."""
+def list_for_volunteer(conn: sqlite3.Connection, volunteer_id: str, clock=None) -> list[dict]:
+    """Return a volunteer's active (confirmed or waitlisted) sign-ups ordered by shift date and slot.
+
+    Each item has id, status, position (waitlist rank or None), `ended` (True when the shift
+    has started by the clock time), and a shift dict with id, date, slot, and post.
+    `clock` is a zero-argument callable returning "YYYY-MM-DD HH:MM:SS"; it defaults to
+    db.now_str and is called once per call.
+    """
+    now = (clock if clock is not None else db.now_str)()
     rows = conn.execute(
         "SELECT g.id, g.status, g.shift_id, g.created_at, s.date, s.slot, s.post "
         "FROM signups g JOIN shifts s ON s.id = g.shift_id "
@@ -263,6 +361,7 @@ def list_for_volunteer(conn: sqlite3.Connection, volunteer_id: str) -> list[dict
                 "id": row["id"],
                 "status": row["status"],
                 "position": position,
+                "ended": _is_ended(row["date"], row["slot"], now),
                 "shift": {
                     "id": row["shift_id"],
                     "date": row["date"],
@@ -274,8 +373,17 @@ def list_for_volunteer(conn: sqlite3.Connection, volunteer_id: str) -> list[dict
     return result
 
 
-def list_shifts_for_volunteer(conn: sqlite3.Connection, volunteer_id: str | None = None) -> list[dict]:
-    """Return every shift with seat counts, and the volunteer's own active sign-up when an id is given."""
+def list_shifts_for_volunteer(
+    conn: sqlite3.Connection, volunteer_id: str | None = None, clock=None
+) -> list[dict]:
+    """Return every shift with seat counts, and the volunteer's own active sign-up when an id is given.
+
+    Each item carries `ended` (True when the shift has started by the clock time). Captain
+    calls pass no volunteer id, and every item then has `my` set to None. `clock` is a
+    zero-argument callable returning "YYYY-MM-DD HH:MM:SS"; it defaults to db.now_str and is
+    called once per call.
+    """
+    now = (clock if clock is not None else db.now_str)()
     shift_rows = conn.execute(
         "SELECT s.id, s.date, s.slot, s.post, s.capacity, s.min_people, "
         "COALESCE(SUM(CASE WHEN g.status = 'confirmed' THEN 1 ELSE 0 END), 0) AS confirmed, "
@@ -313,6 +421,7 @@ def list_shifts_for_volunteer(conn: sqlite3.Connection, volunteer_id: str | None
                 "confirmed": confirmed,
                 "waitlist": row["waitlist"],
                 "open_seats": max(row["capacity"] - confirmed, 0),
+                "ended": _is_ended(row["date"], row["slot"], now),
                 "my": mine.get(row["id"]) if volunteer_id is not None else None,
             }
         )

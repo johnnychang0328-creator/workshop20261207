@@ -4,9 +4,13 @@ import csv
 import io
 import json
 import os
+import shutil
+import tempfile
 import unittest
+from pathlib import Path
 
 from tests.helpers import DATA_DIR, SLOT_AM, SLOT_PM, add_shift, make_db
+from vsched import seed
 
 ROSTER = [f"V{i:03d}" for i in range(1, 31)]
 
@@ -35,6 +39,24 @@ def _insert_signup(conn, volunteer_id, shift_id, status="confirmed"):
         (volunteer_id, shift_id, status),
     )
     return cursor.lastrowid
+
+
+def _seed_with_extra_attendance(test, extra):
+    """Return a connection seeded from a temp copy of data/ with `extra` attendance records appended."""
+    tmp = tempfile.TemporaryDirectory()
+    test.addCleanup(tmp.cleanup)
+    data_dir = Path(tmp.name) / "data"
+    shutil.copytree(DATA_DIR, data_dir)
+    path = data_dir / "attendance_nov.json"
+    with path.open(encoding="utf-8") as fh:
+        records = json.load(fh)
+    records.extend(extra)
+    with path.open("w", encoding="utf-8") as fh:
+        json.dump(records, fh, ensure_ascii=False, indent=2)
+    conn = make_db(seed_data=False)
+    test.addCleanup(conn.close)
+    seed.seed_if_empty(conn, data_dir)
+    return conn
 
 
 class _ReportTestCase(unittest.TestCase):
@@ -184,6 +206,62 @@ class OverviewTests(_ReportTestCase):
         flagged = _reports().overview(self.conn)["suspended_signups"]
 
         self.assertNotIn(signup_id, [item["signup_id"] for item in flagged])
+
+
+class UnknownVolunteerHoursTests(_ReportTestCase):
+    def test_real_data_lists_v031_with_one_absence_and_no_hours(self):
+        report = _reports().hours_report(self.conn)
+
+        self.assertEqual(
+            report["unknown"],
+            [{"volunteer_id": "V031", "name": "未知志工", "team": "", "attended": 0, "absent": 1, "hours": 0.0}],
+        )
+
+    def test_unknown_attended_records_get_slot_hours_sorted_by_id(self):
+        conn = _seed_with_extra_attendance(self, [
+            {"id": "A900", "date": "2026-11-20", "slot": SLOT_PM, "volunteer": "V777", "result": "出席"},
+            {"id": "A901", "date": "2026-11-21", "slot": SLOT_AM, "volunteer": "V555", "result": "缺席"},
+            {"id": "A902", "date": "2026-11-22", "slot": SLOT_AM, "volunteer": "V777", "result": "出席"},
+        ])
+
+        unknown = _reports().hours_report(conn)["unknown"]
+
+        self.assertEqual([u["volunteer_id"] for u in unknown], ["V031", "V555", "V777"])
+        v777 = unknown[2]
+        self.assertEqual((v777["attended"], v777["absent"]), (2, 0))
+        self.assertAlmostEqual(v777["hours"], 7.0)
+        self.assertEqual(v777["name"], "未知志工")
+        self.assertEqual(v777["team"], "")
+
+    def test_totals_do_not_include_unknown_volunteers(self):
+        baseline = _reports().hours_report(self.conn)["totals"]
+        conn = _seed_with_extra_attendance(self, [
+            {"id": "A900", "date": "2026-11-20", "slot": SLOT_PM, "volunteer": "V777", "result": "出席"},
+        ])
+
+        self.assertEqual(_reports().hours_report(conn)["totals"], baseline)
+
+    def test_month_filter_keeps_unknown_rows_only_in_their_month(self):
+        reports = _reports()
+
+        self.assertEqual(len(reports.hours_report(self.conn, month="2026-11")["unknown"]), 1)
+        self.assertEqual(reports.hours_report(self.conn, month="2026-10")["unknown"], [])
+
+
+class HoursCsvRowsTests(_ReportTestCase):
+    def test_header_then_roster_then_totals_then_unknown_rows(self):
+        reports = _reports()
+        report = reports.hours_report(self.conn)
+
+        rows = reports.hours_csv_rows(report)
+        text = reports.to_csv(rows, reports.HOURS_COLUMNS)
+
+        self.assertEqual(text.splitlines()[0], "編號,姓名,隊伍,出席次數,缺席次數,服務時數")
+        self.assertEqual(len(rows), 32)
+        self.assertEqual(rows[30]["volunteer_id"], "合計")
+        self.assertEqual(rows[31]["volunteer_id"], "V031")
+        self.assertEqual(rows[31]["name"], "未知志工（不在名冊）")
+        self.assertEqual(rows[31]["team"], "")
 
 
 class ToCsvTests(unittest.TestCase):

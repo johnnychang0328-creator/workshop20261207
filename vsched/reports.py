@@ -27,9 +27,11 @@ SIGNUP_COLUMNS = [
     ("created_at", "報名時間"),
 ]
 HOURS_COLUMNS = [
-    ("volunteer_id", "志工編號"), ("name", "姓名"), ("team", "隊別"),
+    ("volunteer_id", "編號"), ("name", "姓名"), ("team", "隊伍"),
     ("attended", "出席次數"), ("absent", "缺席次數"), ("hours", "服務時數"),
 ]
+UNKNOWN_NAME = "未知志工"
+UNKNOWN_CSV_NAME = "未知志工（不在名冊）"
 STATE_LABELS = {"short": "人手不足", "ok": "正常", "full": "額滿"}
 STATUS_LABELS = {"confirmed": "已確認", "waitlist": "候補"}
 SOURCE_LABELS = {"web": "線上", "captain": "隊長代報", "paper": "紙本匯入"}
@@ -195,35 +197,29 @@ def roster(conn: sqlite3.Connection, shift_id: str) -> dict:
     }
 
 
-def hours_report(conn: sqlite3.Connection, month: str | None = None) -> dict:
-    """Return attended/absent counts and service hours per roster volunteer.
+def _month_clause(month, column: str) -> tuple[str, list]:
+    """Return a WHERE clause and parameters that keep rows of one `YYYY-MM` month.
 
-    `month` is None or "YYYY-MM". Attended records whose slot cannot be parsed are left out
-    of the counts and their attendance ids are listed in `skipped_slots`.
-    Raises RuleError BAD_REQUEST (400) for a malformed month.
+    Returns ("", []) when `month` is None. Raises RuleError BAD_REQUEST (400) for a malformed month.
     """
-    params: list = []
-    where = ""
-    if month is not None:
-        if not isinstance(month, str) or _MONTH_RE.fullmatch(month) is None:
-            raise RuleError("BAD_REQUEST", "月份格式須為 YYYY-MM", 400)
-        where = "WHERE a.date LIKE ?"
-        params.append(f"{month}-%")
+    if month is None:
+        return "", []
+    if not isinstance(month, str) or _MONTH_RE.fullmatch(month) is None:
+        raise RuleError("BAD_REQUEST", "月份格式須為 YYYY-MM", 400)
+    return f"WHERE {column} LIKE ?", [f"{month}-%"]
 
-    volunteers = conn.execute("SELECT id, name, team FROM volunteers ORDER BY id").fetchall()
-    records = conn.execute(
-        f"SELECT a.id, a.volunteer_id, a.slot, a.result FROM attendance a {where}",
-        params,
-    ).fetchall()
 
-    counts: dict[str, dict] = {
-        v["id"]: {"attended": 0, "absent": 0, "minutes": 0.0} for v in volunteers
-    }
-    skipped_slots: list[str] = []
+def _tally(records, skipped_slots: list[str]) -> dict[str, dict]:
+    """Count attended and absent records per volunteer id and sum their slot hours.
+
+    An attended record whose slot cannot be parsed is not counted. Its id is appended to
+    `skipped_slots`.
+    """
+    tallies: dict[str, dict] = {}
     for rec in records:
-        bucket = counts.get(rec["volunteer_id"])
-        if bucket is None:
-            continue
+        bucket = tallies.setdefault(
+            rec["volunteer_id"], {"attended": 0, "absent": 0, "hours": 0.0}
+        )
         if rec["result"] == "出席":
             try:
                 hours = parse_slot_hours(rec["slot"])
@@ -231,28 +227,74 @@ def hours_report(conn: sqlite3.Connection, month: str | None = None) -> dict:
                 skipped_slots.append(rec["id"])
                 continue
             bucket["attended"] += 1
-            bucket["minutes"] += hours
+            bucket["hours"] += hours
         elif rec["result"] == "缺席":
             bucket["absent"] += 1
+    return tallies
+
+
+def hours_report(conn: sqlite3.Connection, month: str | None = None) -> dict:
+    """Return attended/absent counts and service hours for roster and unknown volunteers.
+
+    `rows` has one entry per roster volunteer, and `totals` sums only those rows.
+    `unknown` has one entry per attendance id that is not on the roster, sorted by id, with
+    name 未知志工 and an empty team. Unknown volunteers appear only if they have a record in
+    the period. `month` is None or "YYYY-MM". Attended records whose slot cannot be parsed
+    are left out of the counts and their attendance ids are listed in `skipped_slots`.
+    Raises RuleError BAD_REQUEST (400) for a malformed month.
+    """
+    where, params = _month_clause(month, "a.date")
+    where_unknown, params_unknown = _month_clause(month, "u.date")
+
+    volunteers = conn.execute("SELECT id, name, team FROM volunteers ORDER BY id").fetchall()
+    records = conn.execute(
+        f"SELECT a.id, a.volunteer_id, a.slot, a.result FROM attendance a {where}",
+        params,
+    ).fetchall()
+    unknown_records = conn.execute(
+        f"SELECT u.id, u.volunteer_id, u.slot, u.result FROM attendance_unknown u {where_unknown}",
+        params_unknown,
+    ).fetchall()
+
+    skipped_slots: list[str] = []
+    tallies = _tally(records, skipped_slots)
+    unknown_tallies = _tally(unknown_records, skipped_slots)
 
     rows = []
     for v in volunteers:
-        bucket = counts[v["id"]]
+        bucket = tallies.get(v["id"], {"attended": 0, "absent": 0, "hours": 0.0})
         rows.append({
             "volunteer_id": v["id"],
             "name": v["name"],
             "team": v["team"],
             "attended": bucket["attended"],
             "absent": bucket["absent"],
-            "hours": round(bucket["minutes"], 2),
+            "hours": round(bucket["hours"], 2),
         })
+
+    unknown = [
+        {
+            "volunteer_id": volunteer_id,
+            "name": UNKNOWN_NAME,
+            "team": "",
+            "attended": bucket["attended"],
+            "absent": bucket["absent"],
+            "hours": round(bucket["hours"], 2),
+        }
+        for volunteer_id, bucket in sorted(unknown_tallies.items())
+    ]
 
     totals = {
         "attended": sum(r["attended"] for r in rows),
         "absent": sum(r["absent"] for r in rows),
         "hours": round(sum(r["hours"] for r in rows), 2),
     }
-    return {"rows": rows, "totals": totals, "skipped_slots": sorted(skipped_slots)}
+    return {
+        "rows": rows,
+        "totals": totals,
+        "skipped_slots": sorted(skipped_slots),
+        "unknown": unknown,
+    }
 
 
 def signups_export_rows(conn: sqlite3.Connection) -> list[dict]:
@@ -341,13 +383,29 @@ def signups_csv_rows(conn: sqlite3.Connection) -> list[dict]:
 
 
 def hours_csv_rows(report: dict) -> list[dict]:
-    """Return hours report rows followed by a 合計 totals row."""
+    """Return roster hours rows, then the 合計 totals row (roster only), then one row per unknown volunteer.
+
+    Unknown rows use the name 未知志工（不在名冊） and an empty team.
+    """
     totals = report["totals"]
-    return list(report["rows"]) + [{
+    rows = list(report["rows"])
+    rows.append({
         "volunteer_id": "合計",
         "name": "",
         "team": "",
         "attended": totals["attended"],
         "absent": totals["absent"],
         "hours": totals["hours"],
-    }]
+    })
+    rows.extend(
+        {
+            "volunteer_id": unknown["volunteer_id"],
+            "name": UNKNOWN_CSV_NAME,
+            "team": "",
+            "attended": unknown["attended"],
+            "absent": unknown["absent"],
+            "hours": unknown["hours"],
+        }
+        for unknown in report["unknown"]
+    )
+    return rows

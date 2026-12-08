@@ -1,8 +1,9 @@
 // Browser smoke test for the volunteer scheduling UI (task 4.2).
 //
 // Started by tests/ui_smoke/run_ui_smoke.py, which runs the app server and passes its
-// base URL and an output directory:
-//   node tests/ui_smoke/run.mjs <baseUrl> <outDir>
+// base URL, an output directory and the server clock (the time at which shifts count as ended):
+//   node tests/ui_smoke/run.mjs <baseUrl> <outDir> <now>
+// where <now> is "YYYY-MM-DD HH:MM:SS".
 //
 // Browser: Playwright's bundled Chromium, headless, no `channel`, no `executablePath`.
 // Output: one PASS, FAIL or SKIP line per check, sorted by check id. Exit code 1 if any
@@ -22,9 +23,13 @@ const TIMEOUT_MS = 10000;
 const WIDTHS = [1024, 375];
 const SHOT_NAMES = ['volunteer-1024', 'volunteer-375', 'captain-1024', 'captain-375'];
 
-const [baseArg, outArg] = process.argv.slice(2);
-if (!baseArg || !outArg) {
-  console.error('usage: node tests/ui_smoke/run.mjs <baseUrl> <outDir>');
+const [baseArg, outArg, nowArg] = process.argv.slice(2);
+if (!baseArg || !outArg || !nowArg) {
+  console.error('usage: node tests/ui_smoke/run.mjs <baseUrl> <outDir> <now "YYYY-MM-DD HH:MM:SS">');
+  process.exit(2);
+}
+if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(nowArg)) {
+  console.error(`now must be "YYYY-MM-DD HH:MM:SS", got ${nowArg}`);
   process.exit(2);
 }
 const base = new URL(baseArg);
@@ -48,17 +53,35 @@ const paperHeader = paperLines[0].split(',').map((cell) => cell.trim());
 const paperRows = paperLines.slice(1).map((line) => line.split(',').map((cell) => cell.trim()));
 const paperCol = (name) => paperHeader.indexOf(name);
 
+// The shift clock: a shift is ended once `now` reaches its start time (slot "上午 08:30–12:00"
+// starts at 08:30). Both sides use the same fixed-width "YYYY-MM-DD HH:MM:SS" format, so a
+// string comparison orders them correctly.
+const now = nowArg;
+const startStamp = (s) => {
+  const m = /(\d{2}):(\d{2})/.exec(s.slot);
+  if (!m) throw new Error(`no start time in the slot of ${s.id}`);
+  return `${s.date} ${m[1]}:${m[2]}:00`;
+};
+const isEnded = (s) => now >= startStamp(s);
+
 const S001 = shifts.find((s) => s.id === 'S001');
 if (!S001) throw new Error('S001 is not in data/shifts.json');
+if (!isEnded(S001)) throw new Error(`S001 is not ended at ${now}; the smoke test expects it ended`);
+// First shift still open at `now` (data order: S002, 2026-12-14 下午). Checks 1 and 2 use it.
+const OPEN = shifts.find((s) => !isEnded(s));
+if (!OPEN) throw new Error(`no shift is open at ${now}`);
+// Full after the sample import and still open: S003 (2026-12-15 上午, 4 of 4 confirmed, no
+// waitlist). Check 6a uses it; the check fails if the import no longer fills it.
+const FULL = shifts.find((s) => s.id === 'S003');
+if (!FULL || isEnded(FULL)) throw new Error('S003 must exist and be open at the smoke-test clock');
 // Card title as rendered by static/app.js: slot, U+3000 ideographic space, post.
 const cardTitle = (s) => `${s.slot}\u3000${s.post}`;
 
-// A volunteer with no S001 row in the paper CSV. After the sample import, S001 is full
-// without this volunteer, so the 額滿 state is visible to them.
-const s001Col = paperCol('班別編號');
+// A volunteer who is not on FULL in the paper CSV, so FULL shows 額滿 with 排候補 for them.
+const shiftCol = paperCol('班別編號');
 const volCol = paperCol('志工編號');
-const onS001 = new Set(paperRows.filter((r) => r[s001Col] === 'S001').map((r) => r[volCol]));
-const notOnS001 = volunteers.find((v) => v.id !== 'V001' && v.id !== 'V011' && !onS001.has(v.id));
+const onFull = new Set(paperRows.filter((r) => r[shiftCol] === FULL.id).map((r) => r[volCol]));
+const notOnFull = volunteers.find((v) => v.id !== 'V001' && v.id !== 'V011' && !onFull.has(v.id));
 
 // Two shifts with the same date and slot, if the data has any (needed for the clash check).
 const samePair = shifts
@@ -93,10 +116,10 @@ const observed = {
   consoleErrors: [], // every other console error
   pageErrors: [],
 };
-// Check 2 makes one deliberate request that the server refuses: POST /api/signups by the
-// suspended V011 returns 403. Nothing else in the run may return an error status.
-const EXPECTED_HTTP_ERRORS = ['POST /api/signups 403'];
-const EXPECTED_STATUS_LINES = ['403'];
+// Two deliberate refusals: check 2 (suspended V011 signs up: 403) and check 7 (a volunteer POST
+// on the ended S001: 409 SHIFT_STARTED). Nothing else in the run may return an error status.
+const EXPECTED_HTTP_ERRORS = ['POST /api/signups 403', 'POST /api/signups 409'];
+const EXPECTED_STATUS_LINES = ['403', '409'];
 const STATUS_LOG = /^Failed to load resource: the server responded with a status of (\d{3})\b/;
 const isLocal = (url) => url.startsWith(`${origin}/`) || url.startsWith('data:') || url.startsWith('blob:');
 const sameList = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
@@ -180,11 +203,11 @@ async function captureView(page, view, width) {
 
 // ---------- Checks ----------
 async function runChecks(browser) {
-  // Check 1: volunteer V001 signs up for S001, then cancels.
-  await check('1', '志工 V001 報名 S001 後顯示已報名，取消後狀態標籤消失，報名鈕恢復', async () => {
+  // Check 1: volunteer V001 signs up for the open shift OPEN, then cancels.
+  await check('1', `志工 V001 報名 ${OPEN.id}（開放中）後顯示已報名，取消後狀態標籤消失，報名鈕恢復`, async () => {
     const { context, page } = await openAs(browser, 'vol:V001');
     try {
-      const card = shiftCard(page, S001);
+      const card = shiftCard(page, OPEN);
       await card.getByRole('button', { name: '報名', exact: true }).click();
       await card.getByText('✔ 已報名', { exact: true }).waitFor();
       await card.getByRole('button', { name: '取消', exact: true }).click();
@@ -201,7 +224,7 @@ async function runChecks(browser) {
   await check('2', '停權的志工 V011 報名時，警示區列出兩個缺席日期 2026-11-04 與 2026-11-06', async () => {
     const { context, page } = await openAs(browser, 'vol:V011');
     try {
-      await shiftCard(page, S001).getByRole('button', { name: '報名', exact: true }).click();
+      await shiftCard(page, OPEN).getByRole('button', { name: '報名', exact: true }).click();
       const alert = page.getByRole('alert').filter({ hasText: '2026-11-04' });
       await alert.waitFor();
       const text = (await alert.textContent()).trim();
@@ -273,17 +296,17 @@ async function runChecks(browser) {
     });
 
     // Check 6: a full shift shows 額滿 for a volunteer who is not on it, and the clash rule.
-    if (!notOnS001) {
-      record('6a', 'SKIP', '額滿 chip - no volunteer outside S001 exists in data/paper_signups.csv');
-      record('6b', 'SKIP', '時段衝突 chip - no volunteer outside S001 exists in data/paper_signups.csv');
+    if (!notOnFull) {
+      record('6a', 'SKIP', `額滿 chip - no volunteer outside ${FULL.id} exists in data/paper_signups.csv`);
+      record('6b', 'SKIP', `時段衝突 chip - no volunteer outside ${FULL.id} exists in data/paper_signups.csv`);
     } else {
-      // Opened after the import in check 3, so S001 is already full on the server.
-      vol = await openAs(browser, `vol:${notOnS001.id}`);
-      await check('6a', 'S001 額滿：顯示 ● 額滿，報名鈕改為排候補', async () => {
-        const card = shiftCard(vol.page, S001);
+      // Opened after the import in check 3, so FULL is already full on the server.
+      vol = await openAs(browser, `vol:${notOnFull.id}`);
+      await check('6a', `${FULL.id}（${FULL.date} 上午，開放中）額滿：顯示 ● 額滿，報名鈕改為排候補`, async () => {
+        const card = shiftCard(vol.page, FULL);
         await card.getByText('● 額滿', { exact: true }).waitFor();
         await card.getByRole('button', { name: '排候補', exact: true }).waitFor();
-        return `volunteer ${notOnS001.id}`;
+        return `volunteer ${notOnFull.id}`;
       });
 
       if (!samePair) {
@@ -302,6 +325,54 @@ async function runChecks(browser) {
         });
       }
     }
+
+    // Check 7: an ended shift shows 已結束 and no action buttons; a direct POST is refused.
+    await check('7', 'S001 已結束：V001 看到已結束與已報名標籤、沒有任何操作鈕，直接 POST 報名回 409 SHIFT_STARTED', async () => {
+      const { context, page } = await openAs(browser, 'vol:V001');
+      try {
+        const card = shiftCard(page, S001);
+        await card.getByText('■ 已結束', { exact: true }).waitFor();
+        await card.getByText('✔ 已報名', { exact: true }).waitFor();
+        const buttons = await card.getByRole('button').count();
+        if (buttons !== 0) throw new Error(`ended shift card has ${buttons} buttons`);
+        const reply = await page.evaluate(async (body) => {
+          const res = await fetch('/api/signups', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json; charset=utf-8',
+              'X-Role': 'volunteer',
+              'X-Volunteer-Id': 'V001',
+            },
+            body: JSON.stringify(body),
+          });
+          return { status: res.status, json: await res.json() };
+        }, { volunteer_id: 'V001', shift_id: 'S001' });
+        const code = reply.json && reply.json.error && reply.json.error.code;
+        if (reply.status !== 409 || code !== 'SHIFT_STARTED') {
+          throw new Error(`POST /api/signups returned ${reply.status} ${code}, expected 409 SHIFT_STARTED`);
+        }
+        return `0 buttons; POST 409 ${code}: ${reply.json.error.message}`;
+      } finally {
+        await context.close();
+      }
+    });
+
+    // Check 8: the captain's hours report lists the unknown volunteer V031 with the note.
+    await check('8', '隊長：時數報表列出 V031 未知志工列（出席 0、缺席 1）與「以下志工編號不在名冊中，請確認」', async () => {
+      const page = cap.page;
+      await page.getByRole('tab', { name: '時數報表' }).click();
+      // The table wrap carries aria-label 時數報表; the section's name is the same text, so
+      // a role query would match two regions.
+      const hours = page.locator('div.table-wrap[aria-label="時數報表"]');
+      await hours.getByText('以下志工編號不在名冊中，請確認', { exact: true }).waitFor();
+      const cells = (await hours.locator('tbody tr').filter({ hasText: 'V031' }).locator('td').allTextContents())
+        .map((text) => text.trim());
+      // Columns: 志工編號, 姓名, 隊別, 出席次數, 缺席次數, 服務時數
+      if (cells[0] !== 'V031' || cells[1] !== '未知志工' || cells[3] !== '0' || cells[4] !== '1') {
+        throw new Error(`V031 row reads ${JSON.stringify(cells)}, expected 未知志工 with 出席 0, 缺席 1`);
+      }
+      return `V031 未知志工, 出席 ${cells[3]}, 缺席 ${cells[4]}, 服務時數 ${cells[5]}`;
+    });
 
     // Check 5: screenshots of the volunteer view and the captain overview at 1024 and 375 px.
     await check('5', '四張截圖已寫入輸出資料夾（志工與隊長、1024 與 375 px）', async () => {

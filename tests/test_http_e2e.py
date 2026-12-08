@@ -11,6 +11,7 @@ import csv
 import http.client
 import io
 import json
+import sqlite3
 import tempfile
 import threading
 import unittest
@@ -60,7 +61,13 @@ class Reply:
 
 
 class ServerTestCase(unittest.TestCase):
-    """Starts a fresh in-process server on a fresh temp database for each test."""
+    """Starts a fresh in-process server on a fresh temp database for each test.
+
+    The server clock is fixed to `server_now` (default FIXED_NOW), so results do not depend
+    on the wall clock. A subclass can override `server_now`.
+    """
+
+    server_now = helpers.FIXED_NOW
 
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -72,7 +79,7 @@ class ServerTestCase(unittest.TestCase):
         self.start_server()
 
     def start_server(self) -> None:
-        self.server = make_server("127.0.0.1", 0, self.db_file)
+        self.server = make_server("127.0.0.1", 0, self.db_file, clock=helpers.fixed_clock(self.server_now))
         self.port = self.server.server_address[1]
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -296,14 +303,26 @@ class ExportTests(ServerTestCase):
     def test_hours_csv_has_thirty_rows_totals_and_v006_hours(self) -> None:
         rows = self.csv_rows(self.export("hours"))
         header, body = rows[0], rows[1:]
-        self.assertEqual(header[0], "志工編號")
-        self.assertEqual(len(body), 31)
-        self.assertEqual(body[-1][0], "合計")
-        volunteer_rows = body[:-1]
-        self.assertEqual(len(volunteer_rows), 30)
+        self.assertEqual(header, ["編號", "姓名", "隊伍", "出席次數", "缺席次數", "服務時數"])
+        self.assertEqual(len(body), 32)  # 30 roster rows, 合計, 1 unknown row
+        volunteer_rows = body[:30]
+        self.assertEqual([r[0] for r in volunteer_rows], [f"V{n:03d}" for n in range(1, 31)])
+        self.assertEqual(body[30][0], "合計")
         v006 = next(r for r in volunteer_rows if r[0] == "V006")
         self.assertEqual(v006[3], "7")   # 出席次數
         self.assertEqual(v006[5], "24.5")  # 服務時數
+
+    def test_hours_csv_lists_unknown_volunteer_after_totals(self) -> None:
+        rows = self.csv_rows(self.export("hours"))
+        self.assertEqual(rows[-1], ["V031", "未知志工（不在名冊）", "", "0", "1", "0.0"])
+
+    def test_hours_json_lists_unknown_volunteer_separately(self) -> None:
+        report = self.get("/api/captain/hours", CAPTAIN).json()
+        self.assertEqual(
+            report["unknown"],
+            [{"volunteer_id": "V031", "name": "未知志工", "team": "", "attended": 0, "absent": 1, "hours": 0.0}],
+        )
+        self.assertNotIn("V031", [r["volunteer_id"] for r in report["rows"]])
 
 
 class PersistenceTests(ServerTestCase):
@@ -328,6 +347,20 @@ class PersistenceTests(ServerTestCase):
         self.assertEqual(len(issues), 4)
         totals = self.get("/api/captain/hours", CAPTAIN).json()["totals"]
         self.assertEqual(totals["attended"] + totals["absent"], 104)
+
+    def test_restart_restores_unknown_attendance_row_without_reset(self) -> None:
+        conn = sqlite3.connect(self.db_file)
+        try:
+            conn.execute("DELETE FROM attendance_unknown")
+            conn.commit()
+        finally:
+            conn.close()
+
+        self.stop_server()
+        self.start_server()  # same database file, no --reset
+
+        report = self.get("/api/captain/hours", CAPTAIN).json()
+        self.assertEqual([u["volunteer_id"] for u in report["unknown"]], ["V031"])
 
 
 class LimitsAndStaticTests(ServerTestCase):
@@ -531,6 +564,94 @@ class HostHeaderTests(ServerTestCase):
         )
         self.assertEqual(reply.status, 403)
         self.assertEqual(reply.error_code, "BAD_HOST")
+
+
+class StartTimeHttpTests(ServerTestCase):
+    """Start-time rule over HTTP (spec D1). The server clock is 2026-12-14 09:00, after the
+    上午 shift (S001, 08:30) has started and before the 下午 shift (S002, 13:30) starts."""
+
+    server_now = "2026-12-14 09:00:00"
+    AM_SHIFT = "S001"
+    PM_SHIFT = "S002"
+
+    def assert_error(self, reply: Reply, status: int, code: str) -> dict:
+        """Assert the status and error code, and return the error object."""
+        self.assertEqual(reply.status, status)
+        self.assertEqual(reply.error_code, code)
+        return reply.json()["error"]
+
+    def test_volunteer_sign_up_on_started_morning_shift_is_409(self):
+        error = self.assert_error(self.sign_up("V001", self.AM_SHIFT), 409, "SHIFT_STARTED")
+
+        self.assertEqual(error["message"], "班別已開始，無法報名")
+        self.assertEqual(error["detail"], {})
+        self.assertEqual(self.get("/api/my/signups", as_volunteer("V001")).json()["signups"], [])
+
+    def test_same_day_afternoon_shift_is_still_open_for_volunteer(self):
+        reply = self.sign_up("V001", self.PM_SHIFT)
+
+        self.assertEqual(reply.status, 201)
+        self.assertEqual(reply.json()["status"], "confirmed")
+
+    def test_started_check_comes_before_suspension_over_http(self):
+        self.assert_error(self.sign_up("V011", self.AM_SHIFT), 409, "SHIFT_STARTED")
+
+    def test_volunteer_cancel_of_captain_signup_on_started_shift_is_409(self):
+        proxy = self.post(
+            "/api/signups", {"volunteer_id": "V002", "shift_id": self.AM_SHIFT}, CAPTAIN
+        )
+        self.assertEqual(proxy.status, 201)
+        signup_id = proxy.json()["id"]
+
+        error = self.assert_error(
+            self.post(f"/api/signups/{signup_id}/cancel", headers=as_volunteer("V002")),
+            409,
+            "SHIFT_STARTED",
+        )
+
+        self.assertEqual(error["message"], "班別已開始，無法取消")
+        roster = self.get(f"/api/captain/shifts/{self.AM_SHIFT}/roster", CAPTAIN).json()
+        self.assertEqual([r["volunteer_id"] for r in roster["confirmed"]], ["V002"])
+
+    def test_captain_proxy_sign_up_and_cancel_on_started_shift_succeed(self):
+        proxy = self.post(
+            "/api/signups", {"volunteer_id": "V003", "shift_id": self.AM_SHIFT}, CAPTAIN
+        )
+        self.assertEqual(proxy.status, 201)
+
+        cancel = self.post(f"/api/signups/{proxy.json()['id']}/cancel", headers=CAPTAIN)
+
+        self.assertEqual(cancel.status, 200)
+        self.assertEqual(cancel.json()["cancelled"]["status"], "cancelled")
+
+    def test_shifts_endpoint_marks_morning_ended_for_every_role(self):
+        for headers in (as_volunteer("V003"), CAPTAIN):
+            with self.subTest(role=headers["X-Role"]):
+                shifts = {s["id"]: s for s in self.get("/api/shifts", headers).json()["shifts"]}
+                self.assertIs(shifts[self.AM_SHIFT]["ended"], True)
+                self.assertIs(shifts[self.PM_SHIFT]["ended"], False)
+
+    def test_my_signups_carries_ended_flag(self):
+        for shift_id in (self.AM_SHIFT, self.PM_SHIFT):
+            proxy = self.post(
+                "/api/signups", {"volunteer_id": "V004", "shift_id": shift_id}, CAPTAIN
+            )
+            self.assertEqual(proxy.status, 201)
+
+        items = self.get("/api/my/signups", as_volunteer("V004")).json()["signups"]
+
+        self.assertEqual(
+            {item["shift"]["id"]: item["ended"] for item in items},
+            {self.AM_SHIFT: True, self.PM_SHIFT: False},
+        )
+
+    def test_paper_import_sample_is_unaffected_by_started_shifts(self):
+        reply = self.post("/api/captain/import/paper/sample", headers=CAPTAIN)
+
+        self.assertEqual(reply.status, 200)
+        data = reply.json()
+        self.assertEqual((data["accepted"], data["confirmed"], data["waitlist"]), (28, 24, 4))
+        self.assertEqual(len(data["rejected"]), 4)
 
 
 class ConcurrencyTests(ServerTestCase):

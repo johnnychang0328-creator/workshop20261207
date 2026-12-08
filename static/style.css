@@ -128,6 +128,7 @@ h4 { font-size: 1.05rem; margin: 0.75rem 0 0.25rem; }
 .chip-wait { background: var(--wait-bg); color: var(--wait-text); }
 .chip-warn { background: var(--warn-bg); color: var(--warn-text); }
 .chip-full { background: var(--full-bg); color: var(--full-text); }
+.chip-ended { background: var(--full-bg); color: var(--full-text); }
 .chip-clash { background: var(--error-bg); color: var(--error-text); }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .conflict-note { color: var(--error-text); font-weight: 700; }
@@ -194,6 +195,8 @@ th { background: #eef2f7; font-weight: 700; }
 .table-wrap td:nth-child(-n+2) { white-space: nowrap; }
 td .btn { margin: 2px 0; }
 .row-short td { background: var(--short-bg); }
+.row-short td:first-child { box-shadow: inset 6px 0 0 var(--short-mark); }
+.unknown-rows .note-row { font-weight: 700; color: var(--warn-text); background: var(--warn-bg); }
 .row-short td:first-child { box-shadow: inset 6px 0 0 var(--short-mark); }
 
 .form, .form-inline { margin: 8px 0; }

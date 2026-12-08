@@ -1,7 +1,6 @@
 'use strict';
 
 const STORAGE_KEY = 'vsched.identity';
-const WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六'];
 const TABS = [
   ['overview', '總覽'],
   ['volunteers', '志工與停權'],
@@ -9,8 +8,6 @@ const TABS = [
   ['hours', '時數報表'],
   ['export', '匯出'],
 ];
-const STATUS_TEXT = { confirmed: '已確認', waitlist: '候補' };
-const SOURCE_TEXT = { web: '線上', captain: '隊長代報', paper: '紙本匯入' };
 const EXPORTS = [
   ['下載總覽', '/api/captain/export/overview.csv', 'overview.csv'],
   ['下載報名名單', '/api/captain/export/signups.csv', 'signups.csv'],
@@ -33,38 +30,6 @@ const state = {
   rosterShiftId: null,
 };
 let seq = 0; // Newest paint wins; older slow responses are discarded.
-
-const $ = (id) => document.getElementById(id);
-
-// Creates an element. Text goes in through text nodes only.
-function h(tag, attrs, ...children) {
-  const el = document.createElement(tag);
-  for (const [key, val] of Object.entries(attrs || {})) {
-    if (val === null || val === undefined || val === false) continue;
-    if (key === 'class') el.className = val;
-    else if (key.startsWith('on')) el.addEventListener(key.slice(2), val);
-    else if (key === 'value' || key === 'checked') el[key] = val;
-    else el.setAttribute(key, val === true ? '' : String(val));
-  }
-  for (const child of children.flat()) {
-    if (child === null || child === undefined || child === false) continue;
-    el.append(child instanceof Node ? child : String(child));
-  }
-  return el;
-}
-
-const tr = (...cells) => h('tr', null, cells.map((c) => h('td', null, c)));
-
-function table(label, headers, rows, foot) {
-  const body = rows.length ? rows : [h('tr', null, h('td', { colspan: headers.length }, '沒有資料'))];
-  return h('div', { class: 'table-wrap', role: 'region', tabindex: '0', 'aria-label': label },
-    h('table', null,
-      h('thead', null, h('tr', null, headers.map((t) => h('th', { scope: 'col' }, t)))),
-      h('tbody', null, body),
-      foot || null));
-}
-
-// ---------- Messages and request helpers ----------
 
 function showError(msg) { $('alert').textContent = msg; }
 function showNotice(msg) { $('notice').textContent = msg; }
@@ -91,20 +56,24 @@ async function api(method, path, body, opts = {}) {
     throw new Error('無法連線到伺服器');
   }
   if (!res.ok) {
-    let message = '';
-    try { message = (await res.json()).error.message; } catch (err) { message = ''; }
-    throw new Error(message || '系統發生錯誤');
+    let body = {};
+    try { body = (await res.json()).error || {}; } catch (err) { body = {}; }
+    const failure = new Error(body.message || '系統發生錯誤');
+    failure.code = body.code || '';
+    throw failure;
   }
   if (opts.blob) return res.blob();
   try { return await res.json(); } catch (err) { throw new Error('系統發生錯誤'); }
 }
 
-// Runs fn and shows any error in the alert region.
+// Runs fn and shows any error in the alert region. A SHIFT_STARTED reply means the list on
+// screen is stale (the shift started after the page loaded), so the list is reloaded.
 async function guard(fn) {
   try {
     return await fn();
   } catch (err) {
     showError(err.message || '系統發生錯誤');
+    if (err.code === 'SHIFT_STARTED' && state.identity) await refreshCurrent();
     return undefined;
   }
 }
@@ -147,27 +116,10 @@ function refreshCurrent() {
 
 // ---------- Date and text helpers ----------
 
-// Parses the date string directly so the weekday does not shift by timezone.
-function weekday(dateStr) {
-  const [y, m, d] = dateStr.split('-').map(Number);
-  return `週${WEEKDAYS[new Date(y, m - 1, d).getDay()]}`;
-}
-
-function shiftLabel(s) {
-  if (!s || !s.date) return (s && s.id) || '';
-  return `${s.date}（${weekday(s.date)}）${s.slot} ${s.post}`;
-}
-
 function stateText(s) {
   if (s.state === 'short') return `⚠ 缺 ${s.shortage} 人`;
   if (s.state === 'full') return '● 額滿';
   return '✔ 正常';
-}
-
-function statusChip(status, position) {
-  const ok = status === 'confirmed';
-  return h('span', { class: ok ? 'chip chip-ok' : 'chip chip-wait' },
-    ok ? '✔ 已報名' : `⏳ 候補第${position}位`);
 }
 
 // ---------- Identity ----------
@@ -304,19 +256,24 @@ function conflictFor(shift, mine) {
 function shiftCard(s, mine) {
   const my = s.my;
   const full = s.confirmed >= s.capacity;
-  const clash = my ? undefined : conflictFor(s, mine);
+  const clash = my || s.ended ? undefined : conflictFor(s, mine);
   const reason = clash && `同一時段已報名「${clash.shift.post}」，請先取消該班別`;
-  const action = my
-    ? h('button', { type: 'button', class: 'btn danger', onclick: () => run(() => cancelSignup(my.signup_id)) },
-      my.status === 'confirmed' ? '取消' : '取消候補')
-    : h('button', { type: 'button', class: 'btn primary', disabled: Boolean(clash), title: reason,
-      onclick: () => run(() => signUp(s.id)) }, full ? '排候補' : '報名');
+  // An ended shift offers no action: the server would refuse it with SHIFT_STARTED.
+  let action = null;
+  if (!s.ended) {
+    action = my
+      ? h('button', { type: 'button', class: 'btn danger', onclick: () => run(() => cancelSignup(my.signup_id)) },
+        my.status === 'confirmed' ? '取消' : '取消候補')
+      : h('button', { type: 'button', class: 'btn primary', disabled: Boolean(clash), title: reason,
+        onclick: () => run(() => signUp(s.id)) }, full ? '排候補' : '報名');
+  }
   return h('article', { class: 'card' },
     h('h4', null, `${s.slot}　${s.post}`),
     h('p', null, `已報 ${s.confirmed}/${s.capacity}`),
     h('p', null, full ? '已額滿，可排候補' : `剩餘 ${s.open_seats} 席`),
     h('p', { class: 'muted' }, `候補 ${s.waitlist} 人`),
     h('div', { class: 'chips' },
+      s.ended && endedChip(),
       my && statusChip(my.status, my.position),
       !my && full && h('span', { class: 'chip chip-full' }, '● 額滿'),
       clash && h('span', { class: 'chip chip-clash' }, '✖ 時段衝突不可報')),
@@ -329,7 +286,7 @@ function mineList(list) {
   const sorted = [...list].sort((a, b) =>
     a.shift.date.localeCompare(b.shift.date) || a.shift.slot.localeCompare(b.shift.slot));
   return h('ul', { class: 'plain-list' }, sorted.map((x) =>
-    h('li', null, `${shiftLabel(x.shift)}　`, statusChip(x.status, x.position))));
+    h('li', null, `${shiftLabel(x.shift)}　`, x.ended && endedChip(), statusChip(x.status, x.position))));
 }
 
 async function signUp(shiftId) {
@@ -556,15 +513,6 @@ async function liftSuspension(v, reason) {
 
 // ---------- Captain: paper import ----------
 
-function readText(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error('無法讀取檔案'));
-    reader.readAsText(file, 'utf-8');
-  });
-}
-
 async function importFile(input) {
   const file = input.files && input.files[0];
   if (!file) throw new Error('請先選擇 CSV 檔案');
@@ -646,10 +594,15 @@ async function buildHours() {
     h('td', null, t.attended ?? 0),
     h('td', null, t.absent ?? 0),
     h('td', null, t.hours ?? 0)));
+  // Unknown volunteers sit in the same table after the totals, with a note row first.
+  const unknown = (r.unknown || []).map((x) => tr(x.volunteer_id, x.name, x.team, x.attended, x.absent, x.hours));
+  const extra = unknown.length ? h('tbody', { class: 'unknown-rows' },
+    h('tr', null, h('td', { colspan: 6, class: 'note-row' }, '以下志工編號不在名冊中，請確認')),
+    unknown) : null;
   return h('section', { class: 'block', 'aria-labelledby': 'h-hours' },
     h('h3', { id: 'h-hours' }, '時數報表'),
     form,
-    table('時數報表', ['志工編號', '姓名', '隊別', '出席次數', '缺席次數', '服務時數'], rows, foot));
+    table('時數報表', ['志工編號', '姓名', '隊別', '出席次數', '缺席次數', '服務時數'], rows, foot, extra));
 }
 
 // ---------- Captain: export ----------

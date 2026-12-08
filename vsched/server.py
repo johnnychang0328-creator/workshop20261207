@@ -72,6 +72,7 @@ class _Request:
     params: dict
     data_dir: Path
     static_root: Path
+    clock: Callable[[], str]
 
 
 @dataclass(frozen=True)
@@ -198,7 +199,7 @@ def _identities(req: _Request):
 
 def _shifts(req: _Request):
     vid = req.vid if req.role == "volunteer" else None
-    return 200, {"shifts": signups.list_shifts_for_volunteer(req.conn, vid)}
+    return 200, {"shifts": signups.list_shifts_for_volunteer(req.conn, vid, clock=req.clock)}
 
 
 def _create_signup(req: _Request):
@@ -213,7 +214,14 @@ def _create_signup(req: _Request):
         source = "web"
     else:
         source = "captain"
-    return 201, signups.sign_up(req.conn, volunteer_id, shift_id, source=source)
+    return 201, signups.sign_up(
+        req.conn,
+        volunteer_id,
+        shift_id,
+        source=source,
+        enforce_start=(req.role == "volunteer"),
+        clock=req.clock,
+    )
 
 
 _SIGNUP_ID_RE = re.compile(r"[0-9]{1,18}")
@@ -228,12 +236,14 @@ def _cancel_signup(req: _Request):
         int(raw_id),
         actor_role=req.role,
         actor_id=req.vid or "captain",
+        enforce_start=(req.role == "volunteer"),
+        clock=req.clock,
     )
     return 200, result
 
 
 def _my_signups(req: _Request):
-    return 200, {"signups": signups.list_for_volunteer(req.conn, req.vid)}
+    return 200, {"signups": signups.list_for_volunteer(req.conn, req.vid, clock=req.clock)}
 
 
 def _captain_overview(req: _Request):
@@ -507,6 +517,7 @@ class _Handler(BaseHTTPRequestHandler):
                 params=match.groupdict(),
                 data_dir=self.server.data_dir,
                 static_root=self.server.static_root,
+                clock=self.server.clock,
             )
             status, payload = route.fn(req)
         except RuleError as exc:
@@ -658,6 +669,7 @@ def make_server(
     db_path: str | Path,
     data_dir: str | Path | None = None,
     reset: bool = False,
+    clock: Callable[[], str] | None = None,
 ) -> ThreadingHTTPServer:
     """Bind the port, then create the schema and seed, and return a bound (not yet serving) server.
 
@@ -667,6 +679,10 @@ def make_server(
     closed and the exception is re-raised.
 
     `port=0` picks a free port; read it from `server.server_address[1]`.
+
+    `clock` is a zero-argument callable returning "YYYY-MM-DD HH:MM:SS", used for the
+    volunteer start-time rule and for timestamps. None means the real local clock
+    (db.now_str). Tests pass a fixed clock; production never does.
 
     Raises:
         OSError: the address or port cannot be bound, for example because it is in use.
@@ -692,6 +708,7 @@ def make_server(
     server.db_path = db_path
     server.data_dir = data_dir
     server.static_root = STATIC_ROOT
+    server.clock = clock if clock is not None else db.now_str
     return server
 
 
