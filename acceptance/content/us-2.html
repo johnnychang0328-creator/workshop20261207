@@ -1,0 +1,224 @@
+<h2>1 使用者故事與驗收條件</h2>
+
+<p><strong>使用者故事（PM 需求第 2 項：取消與候補）</strong></p>
+<p>身為志工，我想要在班別開始前取消報名，以便讓出名額；身為隊長，我想要取消報名後系統自動依候補順序補上空位，以便班別不會因為有人取消而空著。</p>
+
+<p>下表是本功能的驗收條件。測試類別位於 <code>tests/test_signups.py</code>，除非另外標明。</p>
+
+<table>
+<thead>
+<tr><th>編號</th><th>驗收條件</th><th>證據</th></tr>
+</thead>
+<tbody>
+<tr>
+<td>AC-1</td>
+<td>志工只能取消自己的報名。隊長可以取消任何報名。其他志工取消時回傳 403 <code>FORBIDDEN</code>，且報名狀態不變。</td>
+<td><code>CancelAndPromotionTests.test_other_volunteer_cannot_cancel_raises_forbidden</code>；<code>CancelAndPromotionTests.test_captain_can_cancel_any_signup</code></td>
+</tr>
+<tr>
+<td>AC-2</td>
+<td>同一筆報名取消第二次時回傳 409 <code>ALREADY_CANCELLED</code>。</td>
+<td><code>CancelAndPromotionTests.test_cancelling_twice_raises_already_cancelled</code></td>
+</tr>
+<tr>
+<td>AC-3</td>
+<td>報名編號不存在時回傳 404 <code>NOT_FOUND</code>。</td>
+<td>程式 <code>vsched/signups.py</code> 的 <code>cancel</code>（第 4 節）與 <code>server.py</code> 的 <code>_cancel_signup</code>。<strong>目前沒有測試覆蓋此條件</strong>，見第 5 節。</td>
+</tr>
+<tr>
+<td>AC-4</td>
+<td>取消一筆已確認的報名時，候補順位第一位（未停權者）自動改為已確認，並寫入遞補時間。</td>
+<td><code>CancelAndPromotionTests.test_cancel_confirmed_promotes_earliest_waitlisted_volunteer</code>；HTTP 測試 <code>SignupFlowTests.test_fill_waitlist_then_cancel_promotes_first_waitlisted</code>（<code>tests/test_http_e2e.py</code>）</td>
+</tr>
+<tr>
+<td>AC-5</td>
+<td>遞補後，其餘候補的順位依序前移一位。</td>
+<td><code>CancelAndPromotionTests.test_remaining_waitlist_moves_up_after_a_promotion</code></td>
+</tr>
+<tr>
+<td>AC-6</td>
+<td>取消的是候補時，不遞補任何人。</td>
+<td><code>CancelAndPromotionTests.test_cancelling_a_waitlist_entry_promotes_nobody</code></td>
+</tr>
+<tr>
+<td>AC-7</td>
+<td>候補列中被停權的志工會被跳過，保留候補狀態，由下一位未停權者遞補。</td>
+<td><code>CancelAndPromotionTests.test_promotion_skips_suspended_waitlisted_volunteer</code></td>
+</tr>
+<tr>
+<td>AC-8</td>
+<td>候補依報名時間（<code>created_at</code>）排序，時間相同時依編號。遞補依同一順序進行。</td>
+<td><code>CancelAndPromotionTests.test_explicit_earlier_created_at_ranks_ahead_on_waitlist</code>；<code>FillOpenSeatsTests.test_two_open_seats_promote_in_created_at_order_and_stop_at_capacity</code>（插入順序與時間順序不同，仍依時間遞補）</td>
+</tr>
+<tr>
+<td>AC-9</td>
+<td>空位超過一個時，依序遞補到額滿為止。沒有空位或沒有候補時，不改動任何資料。</td>
+<td><code>FillOpenSeatsTests.test_two_open_seats_promote_in_created_at_order_and_stop_at_capacity</code>；<code>FillOpenSeatsTests.test_no_open_seat_returns_empty_and_leaves_signups_unchanged</code>；<code>FillOpenSeatsTests.test_nobody_waitlisted_returns_empty_and_leaves_signups_unchanged</code></td>
+</tr>
+<tr>
+<td>AC-10</td>
+<td>同一志工在兩個班別都是候補時，兩個班別都會遞補該志工。</td>
+<td><code>FillOpenSeatsTests.test_volunteer_waitlisted_on_two_shifts_is_promoted_on_both</code></td>
+</tr>
+<tr>
+<td>AC-11</td>
+<td>隊長解除停權後，該志工在候補的班別會依空位自動遞補（與解除同一交易）。</td>
+<td><code>FillOpenSeatsTests.test_lifted_suspended_waitlister_is_promoted_by_fill_after_lift</code></td>
+</tr>
+<tr>
+<td>AC-12</td>
+<td>班別開始後，志工不能取消，回傳 409 <code>SHIFT_STARTED</code>。開始前一秒仍可取消。</td>
+<td><code>StartDeadlineCancelTests.test_volunteer_cancel_allowed_one_second_before_start</code>；<code>StartDeadlineCancelTests.test_volunteer_cancel_rejected_at_exact_start</code>；HTTP 測試 <code>StartTimeHttpTests.test_volunteer_cancel_of_captain_signup_on_started_shift_is_409</code></td>
+</tr>
+<tr>
+<td>AC-13</td>
+<td>隊長取消不受開始時間限制（PM 假設 A1，尚待確認）。</td>
+<td><code>StartDeadlineCancelTests.test_captain_cancel_is_not_restricted_after_start</code>；HTTP 測試 <code>StartTimeHttpTests.test_captain_proxy_sign_up_and_cancel_on_started_shift_succeed</code></td>
+</tr>
+<tr>
+<td>AC-14</td>
+<td>取消被拒絕時，不改動報名，也不遞補任何人。</td>
+<td><code>StartDeadlineCancelTests.test_rejected_cancel_promotes_nobody_and_changes_nothing</code></td>
+</tr>
+<tr>
+<td>AC-15</td>
+<td>取消後同一志工可以重新報名。系統新增一筆報名，舊的取消紀錄保留。</td>
+<td><code>CancelAndPromotionTests.test_volunteer_can_sign_up_again_after_cancelling</code></td>
+</tr>
+<tr>
+<td>AC-16</td>
+<td>候補順位與「我的報名」顯示的順位一致。</td>
+<td><code>RebalanceShiftTests.test_waitlist_positions_match_waitlist_rank_and_the_volunteer_view</code>（<code>tests/test_rebalance.py</code>，直接呼叫 <code>_waitlist_rank</code>）</td>
+</tr>
+<tr>
+<td>AC-17</td>
+<td>隊長取消時，畫面顯示「已遞補：（姓名）」。志工自行取消時顯示「已取消報名」。被遞補的志工不會收到任何自動通知。</td>
+<td>程式 <code>static/app.js</code> 的 <code>cancelSignup</code>（第 4 節）；截圖 us2-promote-notice。系統中沒有通知的程式路徑（見第 3 節）。<strong>這三點沒有自動化測試</strong>。</td>
+</tr>
+</tbody>
+</table>
+
+<h2>2 操作流程與截圖</h2>
+
+<h3>2.1 候補</h3>
+<p>V030 在班別已報 4/4 時按下「排候補」，卡片顯示「⏳ 候補第1位」與候補人數 1。</p>
+<figure data-shot="us2-waitlist"></figure>
+
+<h3>2.2 志工取消，候補自動遞補</h3>
+<p>V002 取消自己的確認報名後，畫面只顯示「已取消報名」。候補第 1 位的 V030 在資料中已改為已確認，班別回到已報 4/4、額滿。V030 本人不會收到任何通知，要重新載入頁面才會看到狀態改變。</p>
+<figure data-shot="us2-cancel"></figure>
+
+<h3>2.3 隊長取消，畫面顯示遞補結果</h3>
+<p>隊長在班別名單中按「取消報名」移除 V004 後，頁面頂端顯示「已遞補：志工29（虛構）」，候補第 1 位轉為已確認。這則提示只出現在隊長的畫面上。</p>
+<figure data-shot="us2-promote-notice"></figure>
+
+<h3>2.4 遞補後的名單</h3>
+<p>遞補完成後，隊長看到的名單已確認 4 人，候補名單為空。</p>
+<figure data-shot="us2-roster-after"></figure>
+
+<h2>3 運作說明</h2>
+
+<h3>3.1 取消的檢查順序</h3>
+<p>取消依下列順序檢查，遇到第一個失敗就停止，不改動任何資料。</p>
+<table>
+<thead>
+<tr><th>順序</th><th>代碼</th><th>HTTP</th><th>條件與訊息</th></tr>
+</thead>
+<tbody>
+<tr><td>0</td><td><code>NOT_FOUND</code></td><td>404</td><td>報名編號不存在，訊息「找不到報名紀錄」。路徑中的編號若不是純數字，伺服器直接回傳 404。</td></tr>
+<tr><td>1</td><td><code>ALREADY_CANCELLED</code></td><td>409</td><td>「此報名已取消」。這項檢查排在權限檢查之前，所以其他志工也會先看到這個錯誤。</td></tr>
+<tr><td>2</td><td><code>FORBIDDEN</code></td><td>403</td><td>志工身分只能取消自己的報名，隊長不受限制。</td></tr>
+<tr><td>3</td><td><code>SHIFT_STARTED</code></td><td>409</td><td>「班別已開始，無法取消」。只有志工身分檢查這一項。</td></tr>
+</tbody>
+</table>
+<p>成功時回傳 HTTP 200，內容為 <code>cancelled</code>（取消的報名，含 <code>cancelled_at</code> 與 <code>cancelled_by</code>，格式為「角色:編號」）與 <code>promoted</code>（遞補的報名，沒有遞補時為空）。</p>
+
+<h3>3.2 取消確認報名時的遞補</h3>
+<p>只有被取消的報名原本是「已確認」時，系統才會嘗試遞補。取得的候補依報名時間排序，逐位檢查：被停權的候補者跳過，保留候補狀態；未停權者改為已確認，並寫入遞補時間。達到容量時停止。取消一筆確認報名通常只釋出一個空位，因此通常只遞補一位。回應的 <code>promoted</code> 只回傳第一位，其餘遞補（若有）只寫入資料庫。</p>
+<p>取消候補的報名時，不會遞補任何人，因為沒有釋出任何確認席位。</p>
+
+<h3>3.3 候補順位</h3>
+<p>候補順位不儲存在資料表中，每次讀取時由 <code>_waitlist_rank</code> 計算：取同一班別所有候補列，依報名時間與編號排序，取該列的位置。因此遞補或取消後，其餘候補的順位自動前移。</p>
+<p>順位計算包含被停權的候補者。被停權者保留順位，卻永遠不會被遞補。因此畫面上「候補第1位」的志工，若被停權，就不會被遞補，下一位未停權者會被遞補。</p>
+
+<h3>3.4 重新報名</h3>
+<p>取消不會刪除報名列，只把 <code>status</code> 改為 <code>cancelled</code> 並寫入取消時間。資料表有一個部分唯一索引，限制同一志工在同一班別只能有一筆非取消的報名：</p>
+<pre data-src="vsched/db.py" data-lines="38-39"></pre>
+<p>因此取消後可以再報名，系統新增一列，<code>created_at</code> 為重新報名的時間。若重新報名時班別已滿，新的候補排在目前候補列的最後。重新報名的規則與 US-1 相同。</p>
+
+<h3>3.5 解除停權後的遞補</h3>
+<p>隊長解除停權時，同一交易中會對該志工的每個候補班別執行遞補（<code>fill_open_seats_for_volunteer</code>）。解除停權的規則與紀錄在 US-5 說明。</p>
+
+<h3>3.6 通知與畫面</h3>
+<p>系統沒有任何自動通知功能（PM 回覆 Q5）。程式中沒有寄送、推播或輪詢的程式路徑。網頁不會定時重新整理，被遞補的志工要重新載入頁面，才會在「我的報名」或班別卡片看到「✔ 已報名」。</p>
+<p>遞補結果只有在隊長取消時才會顯示。<code>cancelSignup</code> 只在身分為隊長且回應含 <code>promoted</code> 時顯示「已遞補：（姓名）」。志工自行取消時，即使系統遞補了別人，畫面仍只顯示「已取消報名」。</p>
+
+<h3>3.7 與紙本匯入的關係</h3>
+<p>紙本匯入後，同一班別的所有有效報名（包括線上與紙本）會依登記時間重新排序，部分已確認的報名可能被移到候補。這個規則與匯入的報告格式在 <code>US-4-紙本報名匯入.pdf</code> 說明，本文件不重複。重新排序後，取消與遞補仍依同一套時間順序（<code>created_at</code>，再依編號）。</p>
+
+<h2>4 程式碼</h2>
+
+<h3>4.1 取消與遞補</h3>
+<p><code>signups.cancel</code> 執行檢查、寫入取消，並在取消的是確認報名時呼叫 <code>fill_open_seats</code>。</p>
+<pre data-src="vsched/signups.py" data-symbol="cancel"></pre>
+
+<p><code>fill_open_seats</code> 依空位數量與候補順序，把未停權的候補者改為已確認。</p>
+<pre data-src="vsched/signups.py" data-symbol="fill_open_seats"></pre>
+
+<p><code>_waitlist_rank</code> 計算候補順位，供報名回應與「我的報名」使用。</p>
+<pre data-src="vsched/signups.py" data-symbol="_waitlist_rank"></pre>
+
+<h3>4.2 HTTP 處理函式</h3>
+<p><code>_cancel_signup</code> 驗證路徑中的編號，並依身分設定 <code>actor_role</code>、<code>actor_id</code> 與 <code>enforce_start</code>。志工身分會設定 <code>enforce_start</code>。</p>
+<pre data-src="vsched/server.py" data-symbol="_cancel_signup"></pre>
+
+<h3>4.3 網頁：取消與遞補提示</h3>
+<p><code>cancelSignup</code> 送出取消請求，依身分顯示「已遞補」或「已取消報名」，然後重新載入畫面。班別卡片上的「取消」與「取消候補」按鈕，以及隊長名單中的「取消報名」與「取消候補」按鈕，都呼叫這個函式。</p>
+<pre data-src="static/app.js" data-symbol="cancelSignup"></pre>
+
+<h2>5 測試證據</h2>
+<p><code>tests/test_signups.py</code> 共 <span data-fact="tests_module:tests.test_signups"></span> 個測試。與本功能相關的測試類別如下：</p>
+<ul>
+<li><code>CancelAndPromotionTests</code>：取消權限、重複取消、遞補順序、跳過停權者、重新報名。</li>
+<li><code>FillOpenSeatsTests</code>：多個空位、無空位、無候補、一位志工在兩個班別候補、解除停權後遞補。</li>
+<li><code>StartDeadlineCancelTests</code>：班別開始時間對志工取消的限制，以及被拒絕時不改動資料。</li>
+<li><code>StartDeadlineClockTests</code>：取消在交易內只讀取一次時間。</li>
+</ul>
+<p>HTTP 測試位於 <code>tests/test_http_e2e.py</code>：<code>SignupFlowTests</code> 與 <code>StartTimeHttpTests</code>。候補順位的直接測試在 <code>tests/test_rebalance.py</code> 的 <code>RebalanceShiftTests</code>。</p>
+
+<p><strong>尚未覆蓋的項目</strong></p>
+<ul>
+<li>AC-3（<code>NOT_FOUND</code>）沒有測試。</li>
+<li>取消紀錄的 <code>cancelled_at</code> 與 <code>cancelled_by</code> 欄位沒有任何測試斷言。</li>
+<li>班別開始後的遞補（A2）沒有測試。<code>test_captain_cancel_is_not_restricted_after_start</code> 只斷言取消成功，沒有斷言遞補。</li>
+<li>AC-17 的畫面提示（「已遞補」與「已取消報名」的文字）是網頁程式，沒有單元測試。冒煙測試也沒有檢查這段文字。</li>
+</ul>
+
+<h2>6 已知限制與待 PM 確認事項</h2>
+
+<h3>6.1 PM 已決定的規則</h3>
+<ul>
+<li>系統不做任何自動通知（PM 回覆 Q5）。遞補結果不會通知被遞補的志工。</li>
+<li>報名與取消只能在班別開始前進行（PM 回覆 Q6）。</li>
+</ul>
+
+<h3>6.2 假設與限制</h3>
+<ul>
+<li><strong>A1（尚待 PM 確認）</strong>：隊長取消不受開始時間限制。</li>
+<li><strong>A2（尚待 PM 確認）</strong>：班別開始後，隊長取消仍會遞補候補第一位。程式目前允許，沒有測試。</li>
+<li><strong>停權候補佔順位</strong>：被停權的候補者保留順位，畫面上會顯示「候補第N位」，但不會被遞補（見 3.3）。PM 未規定這個情況。</li>
+<li><strong>志工看不到遞補結果</strong>：志工自行取消時看不到是否有人遞補。這是程式現況，PM 未規定。</li>
+<li><strong>停權者的已確認報名</strong>：被停權的志工若已確認某班，該名額保留，不會被自動取消（PM 問題 Q2-f 尚未回答，見 US-5）。</li>
+</ul>
+
+<h3>6.3 待 PM 回答的問題（與本功能相關）</h3>
+<ul>
+<li>Q12：候補人數有沒有上限？自動遞補前是否要讓志工確認？距離班別太近（例如 2 小時內）才發生的遞補要不要特別處理？PM 未回答，目前沒有上限，遞補不需確認。</li>
+<li>Q5（子題）：PM 的回覆是「不做任何自動通知功能」。Q5 原文提出的「待通知清單」選項（隊長照單聯絡）PM 未明確選擇，程式目前沒有此清單。</li>
+</ul>
+
+<h3>6.4 尚未在瀏覽器中驗證</h3>
+<ul>
+<li>冒煙測試檢查 1 驗證志工自行取消：取消後狀態標籤消失，報名按鈕恢復（README 第 9 節）。</li>
+<li>冒煙測試沒有檢查遞補結果、隊長端的「已遞補」提示，以及被遞補志工的畫面。這三項目前只有程式碼與截圖，沒有瀏覽器層級的自動檢查。</li>
+</ul>

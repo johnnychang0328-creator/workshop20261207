@@ -416,6 +416,14 @@ async function runChecks(browser) {
       if (cells[0] !== 'V031' || cells[1] !== '未知志工' || cells[3] !== '0' || cells[4] !== '1') {
         throw new Error(`V031 row reads ${JSON.stringify(cells)}, expected 未知志工 with 出席 0, 缺席 1`);
       }
+      // DOM order must be roster rows, 合計, note, V031 (the visual order of the report).
+      const rowTexts = await hours.locator('tbody tr').evaluateAll((trs) => trs.map((tr) => tr.textContent.trim()));
+      const totalAt = rowTexts.findIndex((text) => text.startsWith('合計'));
+      const noteAt = rowTexts.indexOf('以下志工編號不在名冊中，請確認');
+      const v031At = rowTexts.findIndex((text) => text.includes('V031'));
+      if (!(totalAt > 0 && totalAt < noteAt && noteAt < v031At)) {
+        throw new Error(`row order 合計=${totalAt}, note=${noteAt}, V031=${v031At}; expected 合計 < note < V031`);
+      }
       return `V031 未知志工, 出席 ${cells[3]}, 缺席 ${cells[4]}, 服務時數 ${cells[5]}`;
     });
 

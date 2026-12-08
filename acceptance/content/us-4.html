@@ -1,0 +1,89 @@
+<h2>1 使用者故事與驗收條件</h2>
+<p>PM 規格第 4 項：紙本報名匯入。2026-12-08 的隊長指示另加一條規則：匯入後重新排序（見 <code>.kiro/specs/2026-12-08-paper-import-reorder/spec.md</code>）。</p>
+<p>身為隊長，我想要把已在志工室登記的紙本名單批次匯入系統，並套用與線上報名相同的規則，以便名單與紙本一致；同時，較早登記的人不應因為線上較早報名而失去名額。</p>
+<table>
+<tr><th>編號</th><th>驗收條件</th><th>證據</th></tr>
+<tr><td>AC-1</td><td>CSV 標題必須含 <code>列號,志工編號,班別編號,登記時間</code>，缺欄時回傳 <code>BAD_CSV</code> 且不寫入任何資料。</td><td><code>PaperCsvFormatTests.test_missing_header_column_raises_bad_csv_and_writes_nothing</code></td></tr>
+<tr><td>AC-2</td><td>檔案可含 UTF-8 BOM。</td><td><code>PaperCsvFormatTests.test_bom_at_start_of_text_is_tolerated</code></td></tr>
+<tr><td>AC-3</td><td>登記時間格式錯誤或志工編號空白，該列以 <code>INVALID_ROW</code> 拒絕。</td><td><code>PaperCsvFormatTests.test_bad_time_format_is_rejected_as_invalid_row</code>；<code>PaperCsvFormatTests.test_blank_volunteer_id_is_rejected_as_invalid_row</code></td></tr>
+<tr><td>AC-4</td><td>每筆資料列上限 5,000 列，超過回傳 <code>BAD_CSV</code>。</td><td class="warn">未有自動測試。程式見 <code>_read_rows</code>，README 第 5 節列為規則。</td></tr>
+<tr><td>AC-5</td><td>請求內容上限 1 MB，超過回傳 413 <code>PAYLOAD_TOO_LARGE</code>。</td><td><code>LimitsAndStaticTests.test_body_one_byte_over_1mb_gets_413_when_response_is_readable</code>；<code>LimitsAndStaticTests.test_declared_body_over_1mb_is_413_before_body_is_read</code>（測試對象為伺服器的請求大小限制，不專屬於匯入路由）</td></tr>
+<tr><td>AC-6</td><td>每列都經過 <code>signups.sign_up</code> 的規則；被拒絕的列不寫入，並附原始列號與代碼。</td><td><code>PaperSampleImportTests.test_rejected_rows_and_codes_are_in_processing_order</code></td></tr>
+<tr><td>AC-7</td><td>列依登記時間、再依列號處理，不是依檔案順序。</td><td><code>PaperOrderingTests.test_rows_are_applied_by_time_not_file_order</code></td></tr>
+<tr><td>AC-8</td><td>整批在同一交易中完成；中途失敗則整批回復。</td><td><code>PaperAtomicityTests.test_failure_partway_through_rolls_back_the_whole_file</code></td></tr>
+<tr><td>AC-9</td><td>示範檔 32 列：總列數 32、成功 28、確認 24、候補 4、拒絕 4，拒絕列為第 11、18、19、20 列。</td><td><code>PaperSampleImportTests.test_sample_file_totals_match_acceptance_numbers</code>；<code>PaperSampleImportTests.test_rejected_rows_and_codes_are_in_processing_order</code>；<code>PaperImportAndOverviewTests.test_sample_import_numbers</code>（HTTP）</td></tr>
+<tr><td>AC-10</td><td>匯入報告存入 <code>paper_imports</code>，歷史列表顯示每次匯入的計數與 <code>demoted_count</code>。</td><td><code>PaperSampleImportTests.test_one_paper_imports_row_is_written</code>；<code>PaperImportAndOverviewTests</code>；<code>PaperReorderHttpTests.test_online_volunteer_is_demoted_by_sample_import_and_roster_shows_it</code>（歷史 <code>demoted_count</code>）</td></tr>
+<tr><td>AC-11</td><td>重新匯入同一檔案，32 列全部被拒絕，資料不變。</td><td><code>PaperSampleImportTests.test_reimport_rejects_everything_and_changes_nothing</code></td></tr>
+<tr><td>AC-12</td><td>重新排序：同班依登記時間排序，前 N 位確認，其餘候補。已確認的線上報名可被移到候補。</td><td><code>PaperRebalanceImportTests.test_online_signup_is_demoted_by_sample_import_and_listed</code>；<code>RebalanceShiftTests.test_earlier_paper_row_takes_a_seat_and_latest_online_row_is_demoted</code></td></tr>
+<tr><td>AC-13</td><td>被擠到候補的人列在 <code>demoted</code>，含新順位；系統不通知。</td><td><code>PaperRebalanceImportTests.test_paper_row_confirmed_then_demoted_by_rebalance_is_listed_in_demoted</code>；截圖 <code>us4-demoted</code></td></tr>
+<tr><td>AC-14</td><td>只有匯入前已存在的報名升為確認才列入 <code>moved_up</code>；本次紙本列不列入。</td><td><code>PaperRebalanceImportTests.test_pre_existing_waitlisted_volunteer_moves_up_and_is_listed</code>；<code>PaperRebalanceImportTests.test_paper_row_moved_up_by_rebalance_is_not_listed_in_moved_up</code></td></tr>
+<tr><td>AC-15</td><td>班別已開始時不重新排序，列在 <code>not_rebalanced</code>。</td><td><code>PaperRebalanceImportTests.test_ended_shift_is_not_rebalanced_and_keeps_sign_up_status</code></td></tr>
+<tr><td>AC-16</td><td>登記時間完全相同時，先寫入的報名優先。</td><td><code>RebalanceShiftTests.test_exact_created_at_tie_goes_to_the_earlier_inserted_row</code></td></tr>
+<tr><td>AC-17</td><td>停權志工的已確認名額保留並佔名額；停權的候補者永不遞補。</td><td><code>RebalanceShiftTests.test_suspended_confirmed_seat_is_kept_and_occupies_capacity</code>；<code>RebalanceShiftTests.test_suspended_waitlister_is_never_promoted_even_when_earliest</code></td></tr>
+<tr><td>AC-18</td><td>重新排序冪等：再執行一次不改變任何狀態。</td><td><code>RebalanceShiftTests.test_already_ordered_shift_changes_nothing_and_second_call_is_idempotent</code>；<code>PaperRebalanceImportTests.test_report_keys_are_stored_and_reimport_rebalances_nothing</code></td></tr>
+<tr><td>AC-19</td><td>只有隊長能匯入；志工呼叫回 403。</td><td><code>PaperReorderHttpTests.test_volunteer_cannot_trigger_an_import</code></td></tr>
+</table>
+
+<h2>2 操作流程與截圖</h2>
+<p>隊長開啟「紙本匯入」分頁。匯入前，頁面只有檔案欄與兩個按鈕：「上傳匯入」與「匯入示範資料」。匯入歷史為空，資料異常紀錄有 4 筆（來自種子資料）。</p>
+<figure data-shot="us4-import-form"></figure>
+<p>按「匯入示範資料」後，結果頁顯示五個計數：總列數 32、成功 28、確認 24、候補 4、拒絕 4。下方的拒絕表列出第 11、18、19、20 列的志工、班別與代碼。</p>
+<figure data-shot="us4-import-result"></figure>
+<p>在此示範中，V003 原本已線上報名 S003 並確認。匯入後，結果頁的「被擠到候補的志工」表列出 V003，新的候補順位為第 1 位。頁面提醒「系統不會自動通知，請聯絡這些志工」。</p>
+<figure data-shot="us4-demoted"></figure>
+<p>「匯入歷史」列出本次匯入，顯示總列數、成功、拒絕與被擠到候補的人數。完整名單不在歷史列表中，只在結果頁顯示。</p>
+<figure data-shot="us4-history"></figure>
+
+<h2>3 運作說明</h2>
+<ul>
+<li><strong>讀取。</strong>檔案先去除 BOM，再以 CSV 讀取。標題需含四個必要欄位（順序不限，欄名前後空白會被去除）。登記時間可為 <code>YYYY-MM-DD HH:MM</code> 或 <code>YYYY-MM-DD HH:MM:SS</code>，儲存時統一為秒的格式，例如 <code>2026-12-01 09:16:00</code>。</li>
+<li><strong>拒絕代碼。</strong>格式錯誤為 <code>INVALID_ROW</code>；志工或班別不存在為 <code>UNKNOWN_VOLUNTEER</code> / <code>UNKNOWN_SHIFT</code>；停權為 <code>SUSPENDED</code>；同一班重複為 <code>DUPLICATE_SIGNUP</code>；同時段已報他班為 <code>SLOT_CONFLICT</code>。拒絕的訊息附原始列號。驗證順序與線上報名相同（US-1）。</li>
+<li><strong>逐列套用。</strong>依登記時間（再依列號）排序後，每列呼叫 <code>sign_up</code>，來源記為 <code>paper</code>，<code>created_at</code> 使用登記時間。因為傳入 <code>enforce_start=False</code>，匯入不套用班別開始時間限制（假設 A1）。</li>
+<li><strong>重新排序。</strong>凡有一列被接受的班別都會重新排序。排序鍵為 <code>(created_at, id)</code>，因此匯入前已存在的線上報名（id 較小）在同秒時優先（假設 A9）。前 N 位（N 為名額）確認，其餘候補。候補的 <code>promoted_at</code> 在升為確認時寫入，確認降為候補時清空。<code>created_at</code> 不會改變。</li>
+<li><strong>停權者。</strong>已確認的停權者保留座位並佔名額；候補的停權者不會被遞補（假設 A8）。</li>
+<li><strong>已開始班別。</strong>班別已開始（以伺服器時間判斷）時，該班別不重新排序，列在結果頁的「已開始的班別未重新排序」（假設 A7）。</li>
+<li><strong>報告。</strong>回應與 <code>paper_imports.report_json</code> 同時含 <code>total</code>、<code>accepted</code>、<code>confirmed</code>、<code>waitlist</code>、<code>rejected</code>、<code>demoted</code>、<code>moved_up</code>、<code>not_rebalanced</code>、<code>demoted_count</code>。<code>confirmed</code> 與 <code>waitlist</code> 是重新排序後的最終狀態。</li>
+<li><strong>交易。</strong>所有列與重新排序在同一個 <code>db.tx</code> 交易中。任何例外都會回復整批。</li>
+<li><strong>重新匯入。</strong>同一檔案的每一列都變成 <code>DUPLICATE_SIGNUP</code>（第 11、19、20 列沿用原本代碼），沒有班別接受任何新列，因此不會觸發重新排序。</li>
+</ul>
+<p><strong>工作範例（V003）。</strong>S003 的紙本列為 V009（12-01 18:40）、V010（19:11）、V012（20:18）、V013（21:31），V011 因停權被拒絕。V003 於 2026-12-10 10:00:00 線上報名 S003 時，名額仍有空，因此確認。匯入後，四位紙本報名者的登記時間都早於 V003，重新排序後前 4 位為 V009、V010、V012、V013，V003 成為候補第 1 位。匯入報告的 <code>demoted</code> 中，V003 的紀錄為由確認變為候補、順位 1。測試中的同一情境使用 V001（<code>test_importer.py</code> 中的 <code>PaperRebalanceImportTests.test_online_signup_is_demoted_by_sample_import_and_listed</code>，V001 的登記時間為 2026-12-02 08:00:00；HTTP 測試使用固定的伺服器時鐘 <code>server_now</code>）。</p>
+
+<h2>4 程式碼</h2>
+<p>匯入路由。兩個入口（上傳與示範）都只把 CSV 文字交給 <code>importer.import_paper</code>，<code>imported_by</code> 固定為 <code>"captain"</code>。</p>
+<pre data-src="vsched/server.py" data-symbol="_import_paper"></pre>
+<p>匯入主流程。交易內先逐列呼叫 <code>sign_up</code>，再對每個有接受列的班別呼叫 <code>rebalance_shift</code>，但已開始的班別略過。<code>_read_rows</code>（BAD_CSV 與 5,000 列上限）與 <code>_parse_time</code> 在交易之前執行，位於 <code>vsched/importer.py</code> 第 177–191 行與第 241–249 行。</p>
+<pre data-src="vsched/importer.py" data-lines="92-130"></pre>
+<p>單列的格式檢查。空白欄位與登記時間格式錯誤在這裡被拒絕，不會進入 <code>sign_up</code>。</p>
+<pre data-src="vsched/importer.py" data-symbol="_normalise"></pre>
+<p>重新排序的核心。候補與已確認依 <code>(created_at, id)</code> 排序；停權者的已確認座位先扣除名額；其餘依時間分配。只有狀態改變的列會被寫入。</p>
+<pre data-src="vsched/signups.py" data-lines="306-337"></pre>
+<p>紙本列進入 <code>sign_up</code> 時，只有 <code>source</code> 驗證與 <code>created_at</code> 的來源影響匯入。其餘的規則（停權、重複、時段衝突、容量）與 US-1 相同。</p>
+<pre data-src="vsched/signups.py" data-lines="99-104"></pre>
+<p>結果頁的「被擠到候補的志工」表與提醒文字。這段由 <code>importResult</code>（<code>static/app.js</code> 第 560–577 行）呼叫，<code>importResult</code> 另外顯示五個計數與拒絕表。</p>
+<pre data-src="static/ui.js" data-symbol="demotedSection"></pre>
+
+<h2>5 測試證據</h2>
+<p>完整測試套件共 <span data-fact="tests_total"></span> 項，全部通過。與匯入相關的測試類別如下。</p>
+<table>
+<tr><th>測試類別</th><th>檔案</th><th>涵蓋</th></tr>
+<tr><td><code>PaperSampleImportTests</code>、<code>PaperCsvFormatTests</code>、<code>PaperOrderingTests</code>、<code>PaperAtomicityTests</code></td><td><code>tests/test_importer.py</code></td><td>示範檔數字、拒絕代碼、BOM、格式、排序、交易</td></tr>
+<tr><td><code>PaperRebalanceImportTests</code>、<code>PaperAfterLiftTests</code></td><td><code>tests/test_importer.py</code></td><td>重新排序、moved_up、demoted、not_rebalanced、報告鍵；<code>PaperAfterLiftTests.test_lifted_v011_is_accepted_into_s003</code> 顯示解除停權的 V011（登記 19:18）排在 V013（21:31）之前，V013 改為候補</td></tr>
+<tr><td><code>RebalanceShiftTests</code></td><td><code>tests/test_rebalance.py</code></td><td>排序、平手、停權者、取消列、冪等、交易內執行</td></tr>
+<tr><td><code>PaperImportAndOverviewTests</code>、<code>PaperReorderHttpTests</code></td><td><code>tests/test_http_e2e.py</code></td><td>HTTP 數字、匯入後名單、歷史 <code>demoted_count</code>、403</td></tr>
+<tr><td><code>LimitsAndStaticTests</code></td><td><code>tests/test_http_e2e.py</code></td><td>1 MB 請求上限（伺服器共用）</td></tr>
+</table>
+<p>上表沒有 5,000 列上限的測試（見 AC-4）。</p>
+
+<h2>6 已知限制與待 PM 確認事項</h2>
+<table>
+<tr><th>編號</th><th>項目</th><th>說明</th></tr>
+<tr><td>R-1</td><td class="warn">重新排序會擠掉線上報名者，系統不通知</td><td>PM 已接受此風險（PM-F1 選項 a）。匯入結果頁列出被擠者，但完整名單只在當次頁面與資料庫的報告中。離開頁面後，API 不再回傳 <code>demoted</code> 清單，歷史只顯示人數（S2）。</td></tr>
+<tr><td>R-2</td><td class="warn">登記時間沒有範圍檢查</td><td>紙本日期寫錯（例如年份 0001）會改變排序，並可能擠掉其他班別的志工。系統只檢查格式（S1）。要還原，必須取消錯誤的紙本報名，之後的候補依時間遞補。</td></tr>
+<tr><td>R-3</td><td class="warn">大量擠位沒有確認步驟</td><td>一次匯入擠掉多人時，系統不要求隊長確認，也沒有門檻（S5；PM-F2 未回答）。</td></tr>
+<tr><td>R-4</td><td class="warn">同一志工紙本與線上同班仍被拒絕</td><td>假設 A6：拒絕為 <code>DUPLICATE_SIGNUP</code>，保留線上報名。替代做法是保留較早的登記，PM 未回答。<code>tests/test_signups.py</code> 的 <code>test_duplicate_active_sign_up_raises_duplicate_signup</code> 測試同一志工兩次線上報名同一班別；示範檔的重複（第 18 列）是紙本對紙本。目前沒有測試涵蓋紙本與線上的組合。</td></tr>
+<tr><td>R-5</td><td>已開始班別的紙本列不重新排序</td><td>假設 A7。此時紙本列的狀態來自 <code>sign_up</code>，可能與登記時間順序不同，結果頁以「已開始的班別未重新排序」提示。</td></tr>
+<tr><td>R-6</td><td>匯入者只記錄角色</td><td><code>imported_by</code> 固定為 <code>captain</code>，不是操作者本人（S2）。所有隊長共用同一身分，系統無法分辨個人（README 第 8 節）。</td></tr>
+<tr><td>R-7</td><td>寫入鎖</td><td>整批匯入（最多 5,000 列）占用寫入鎖，其他寫入最多等待 5 秒，之後得到 503 <code>BUSY</code>（S4）。</td></tr>
+<tr><td>R-8</td><td>歷史列表效能</td><td>每次請求都讀取並解析所有已存報告（S3）。匯入次數多時會變慢。</td></tr>
+<tr><td>R-9</td><td>A8 至 A10 與 PM-F2 未經 PM 確認</td><td>A8（停權座位）、A9（平手）、A10（只有紙本匯入重新排序）以預設值運作。PM-F2（登記時間合理性檢查與大量擠位確認）未回答。</td></tr>
+</table>

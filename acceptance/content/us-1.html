@@ -1,0 +1,206 @@
+<h2>1 使用者故事與驗收條件</h2>
+
+<p><strong>使用者故事（PM 需求第 1 項：班表與報名）</strong></p>
+<p>身為志工，我想要在線上查看班表並自行選班報名，以便安排自己的服務時段；身為隊長，我想要系統控管每班的名額與重複報名，以便班表人數正確。</p>
+
+<p>下表是本功能的驗收條件。每一條都指向測試名稱或程式位置。測試類別位於 <code>tests/test_signups.py</code>，除非另外標明。</p>
+
+<table>
+<thead>
+<tr><th>編號</th><th>驗收條件</th><th>證據</th></tr>
+</thead>
+<tbody>
+<tr>
+<td>AC-1</td>
+<td>班別卡片顯示「已報 x/容量」、剩餘席次與候補人數。名額滿時不再顯示剩餘席次，改顯示「已額滿，可排候補」。</td>
+<td>程式 <code>static/app.js</code> 的 <code>shiftCard</code>（第 4 節）；截圖 us1-list、us1-full。冒煙測試檢查 6a 驗證額滿的卡片。</td>
+</tr>
+<tr>
+<td>AC-2</td>
+<td>名額未滿時報名為「已確認」；名額已滿時報名為「候補」，回應含候補順位。</td>
+<td><code>SignUpCapacityTests.test_first_three_confirmed_then_waitlist_positions_one_and_two</code></td>
+</tr>
+<tr>
+<td>AC-3</td>
+<td>候補順位依報名時間排列，時間相同時依編號。</td>
+<td><code>SignUpClockTests.test_sequential_sign_ups_on_full_shift_rank_in_clock_order</code>；<code>CancelAndPromotionTests.test_explicit_earlier_created_at_ranks_ahead_on_waitlist</code></td>
+</tr>
+<tr>
+<td>AC-4</td>
+<td>同一志工對同一班別只能有一筆有效報名（已確認或候補）。重複報名回傳 409 <code>DUPLICATE_SIGNUP</code>，且資料列數不變。</td>
+<td><code>SignUpValidationTests.test_duplicate_active_sign_up_raises_duplicate_signup</code></td>
+</tr>
+<tr>
+<td>AC-5</td>
+<td>同一日期、同一時段的另一班別不能報名，候補也算在內，回傳 409 <code>SLOT_CONFLICT</code>。同一日期的不同時段可以報名。</td>
+<td><code>SignUpValidationTests.test_same_date_and_slot_on_another_shift_raises_slot_conflict</code>；<code>SignUpCapacityTests.test_waitlist_entry_also_blocks_a_conflicting_sign_up</code>；<code>SignUpValidationTests.test_same_date_different_slot_is_allowed</code></td>
+</tr>
+<tr>
+<td>AC-6</td>
+<td>志工編號不存在回傳 404 <code>UNKNOWN_VOLUNTEER</code>，班別不存在回傳 404 <code>UNKNOWN_SHIFT</code>。兩者都不存在時，先回報志工。</td>
+<td><code>SignUpValidationTests.test_unknown_volunteer_raises_unknown_volunteer</code>；<code>test_unknown_shift_raises_unknown_shift</code>；<code>test_unknown_volunteer_is_checked_before_unknown_shift</code></td>
+</tr>
+<tr>
+<td>AC-7</td>
+<td>停權志工報名回傳 403 <code>SUSPENDED</code>，訊息列出缺席日期，且不寫入資料。解除停權後可以報名。</td>
+<td><code>SignUpValidationTests.test_suspended_volunteer_raises_suspended_with_absence_dates_in_message</code>；<code>test_lifted_volunteer_can_sign_up</code>；HTTP 測試 <code>SuspensionTests.test_suspended_signup_lists_absence_dates</code>（<code>tests/test_http_e2e.py</code>）</td>
+</tr>
+<tr>
+<td>AC-8</td>
+<td>班別已開始時，志工報名回傳 409 <code>SHIFT_STARTED</code>。上午班在 08:30 前一秒仍可報名，08:30 當下即拒絕。下午班同理，以 13:30 為界。</td>
+<td><code>StartDeadlineSignUpTests.test_morning_sign_up_allowed_one_second_before_start</code>；<code>test_morning_sign_up_rejected_at_exact_start</code>；<code>test_afternoon_sign_up_allowed_one_second_before_start</code>；<code>test_afternoon_sign_up_rejected_at_exact_start</code>；HTTP 測試 <code>StartTimeHttpTests.test_volunteer_sign_up_on_started_morning_shift_is_409</code></td>
+</tr>
+<tr>
+<td>AC-9</td>
+<td>已開始的班別在志工畫面顯示「已結束」，沒有報名、取消或排候補按鈕。「我的報名」與班別清單的 <code>ended</code> 欄位正確。</td>
+<td><code>StartTimeHttpTests.test_shifts_endpoint_marks_morning_ended_for_every_role</code>；<code>StartTimeHttpTests.test_my_signups_carries_ended_flag</code>；<code>EndedFlagTests.test_list_shifts_ended_before_between_and_after_two_shifts_of_one_day</code>；冒煙測試檢查 7（最近一次結果見 README 第 9 節）；截圖 us1-ended。</td>
+</tr>
+<tr>
+<td>AC-10</td>
+<td>隊長代志工報名不受開始時間限制（PM 假設 A1，尚待 PM 確認）。</td>
+<td><code>StartDeadlineSignUpTests.test_captain_sign_up_is_not_restricted_after_start</code>；HTTP 測試 <code>StartTimeHttpTests.test_captain_proxy_sign_up_and_cancel_on_started_shift_succeed</code></td>
+</tr>
+<tr>
+<td>AC-11</td>
+<td>規則檢查失敗時不寫入任何資料，其他報名也不變動。</td>
+<td><code>StartDeadlineSignUpTests.test_rejected_sign_up_leaves_no_row_and_promotes_nobody</code>；<code>SignUpValidationTests.test_suspended_volunteer_raises_suspended_with_absence_dates_in_message</code>（斷言資料列數為 0）</td>
+</tr>
+<tr>
+<td>AC-12</td>
+<td>20 位志工同時報名同一個 3 席班別，恰好 3 人確認，其餘 17 人候補。</td>
+<td><code>ConcurrencyTests.test_twenty_parallel_sign_ups_fill_capacity_three_exactly</code>（20 個執行緒，各自使用一條資料庫連線）；HTTP 版本 <code>ConcurrencyTests.test_twelve_concurrent_signups_fill_exactly_three_seats</code>（<code>tests/test_http_e2e.py</code>，12 個執行緒）</td>
+</tr>
+<tr>
+<td>AC-13</td>
+<td>沒有身分標頭或身分無效時回傳 401。志工呼叫隊長專用 API 時回傳 403。</td>
+<td>HTTP 測試 <code>IdentityAndAuthTests.test_protected_routes_without_identity_are_401</code>；<code>IdentityAndAuthTests.test_volunteer_on_captain_route_is_403</code></td>
+</tr>
+<tr>
+<td>AC-14</td>
+<td>志工只能替自己報名。報名的志工編號與身分不同時，回傳 403 <code>FORBIDDEN</code>。</td>
+<td>程式 <code>vsched/server.py</code> 的 <code>_create_signup</code>（第 4 節）。<strong>目前沒有自動化測試覆蓋此條件</strong>，見第 5 節。</td>
+</tr>
+</tbody>
+</table>
+
+<h2>2 操作流程與截圖</h2>
+
+<h3>2.1 班別列表與報名</h3>
+<p>志工 V001（志工01（虛構））登入後，班別依日期分組，尚未報名的班別顯示「報名」按鈕。</p>
+<figure data-shot="us1-list"></figure>
+
+<p>按下「報名」後，該班別卡片改顯示「✔ 已報名」與「已報 1/4」，同日下午的班別仍可報名。</p>
+<figure data-shot="us1-signup"></figure>
+
+<h3>2.2 額滿時排候補</h3>
+<p>志工 V030 看到的班別已報 4/4，按鈕因此改為「排候補」。報名後會進入候補列，而不是被拒絕。</p>
+<figure data-shot="us1-full"></figure>
+
+<h3>2.3 班別已開始後</h3>
+<p>伺服器時間為 2026-12-14 09:00 時，上午班已開始，卡片只顯示「已結束」與報名狀態，沒有任何按鈕；同日下午的班別仍可報名。</p>
+<figure data-shot="us1-ended"></figure>
+
+<h2>3 運作說明</h2>
+
+<h3>3.1 確認或候補</h3>
+<p>每個班別有一個容量（<code>capacity</code>）。系統先數出該班別已確認的人數，少於容量就確認，否則排入候補。候補順位是該班候補列中的排名，依報名時間（<code>created_at</code>）排序，時間相同時依編號。候補也佔用同日同時段的衝突判斷，因此候補中的志工不能再報同時段的其他班別。</p>
+
+<h3>3.2 驗證順序</h3>
+<p>報名請求依下列順序檢查，遇到第一個失敗就停止，且不寫入任何資料。</p>
+<table>
+<thead>
+<tr><th>順序</th><th>代碼</th><th>HTTP</th><th>條件與訊息</th></tr>
+</thead>
+<tbody>
+<tr><td>0</td><td><code>UNAUTHENTICATED</code> / <code>FORBIDDEN</code></td><td>401 / 403</td><td>在進入業務規則前，伺服器先檢查身分標頭。志工身分的 <code>X-Volunteer-Id</code> 不在名冊中時回傳 401。志工呼叫隊長 API 時回傳 403。</td></tr>
+<tr><td>0.5</td><td><code>FORBIDDEN</code></td><td>403</td><td>志工身分時，報名請求的志工編號必須等於身分的志工編號，否則回傳「志工只能替自己報名」。這項檢查在 <code>sign_up</code> 之前，由 <code>_create_signup</code> 執行。</td></tr>
+<tr><td>1</td><td><code>UNKNOWN_VOLUNTEER</code></td><td>404</td><td>「找不到志工：（編號）」。隊長代報時，志工編號不在名冊中才會走到這裡。</td></tr>
+<tr><td>2</td><td><code>UNKNOWN_SHIFT</code></td><td>404</td><td>「找不到班別：（編號）」。</td></tr>
+<tr><td>3</td><td><code>SHIFT_STARTED</code></td><td>409</td><td>「班別已開始，無法報名」。只有志工身分檢查這一項（見 3.3）。</td></tr>
+<tr><td>4</td><td><code>SUSPENDED</code></td><td>403</td><td>訊息列出該志工 11 月的缺席日期，例如「志工11（虛構）因缺席紀錄過多已被停權，無法報名。缺席日期：……」。</td></tr>
+<tr><td>5</td><td><code>DUPLICATE_SIGNUP</code></td><td>409</td><td>「已報名過此班別」。已取消的報名不算，所以取消後可以重新報名。</td></tr>
+<tr><td>6</td><td><code>SLOT_CONFLICT</code></td><td>409</td><td>「同一時段已報名其他班別：（班別編號）（崗位）」。</td></tr>
+<tr><td>7</td><td>容量</td><td>201</td><td>沒有錯誤。名額未滿回傳 <code>confirmed</code>，名額已滿回傳 <code>waitlist</code> 與候補順位。</td></tr>
+</tbody>
+</table>
+<p>成功時兩種結果都回傳 HTTP 201。回應含 <code>id</code>、<code>status</code>、<code>position</code>（確認時為空）、<code>source</code>（志工報名為 <code>web</code>，隊長代報為 <code>captain</code>）與 <code>created_at</code>。缺少志工或班別編號時回傳 400 <code>BAD_REQUEST</code>。</p>
+
+<h3>3.3 班別開始時間（已結束）</h3>
+<p>班別的開始時間取自班別時段字串：「上午 08:30–12:00」從 08:30 開始，「下午 13:30–17:00」從 13:30 開始，日期取班別日期。當伺服器時間大於或等於開始時間，班別即為已結束。因此在開始時刻當下就已經不能報名。時段字串無法解析時，班別視為未結束（README 第 4 節）。</p>
+<p>限制只套用於志工身分。隊長代報不受限制（PM 假設 A1，尚待確認）。伺服器是規則的執行者，志工畫面隱藏按鈕只是為了方便。若頁面在開始前載入、開始後才按下報名，伺服器回傳 409 <code>SHIFT_STARTED</code>，頁面會自動重新載入班別列表。</p>
+
+<h3>3.4 為什麼並行報名不會超過名額</h3>
+<p>每次報名都在同一個 <code>db.tx</code> 交易中完成：先數人數，再寫入。<code>db.tx</code> 以 <code>BEGIN IMMEDIATE</code> 開始交易，這會在第一次讀取前取得資料庫的寫入鎖。其他同時送來的報名必須等待這把鎖（忙碌等待上限 5 秒，見 <code>vsched/db.py</code> 的 <code>connect</code>），等前一筆提交後才會讀到新的人數。等待超過 5 秒的請求回傳 503 <code>BUSY</code>，且不會寫入任何資料。</p>
+<p>伺服器時間也在交易內讀取一次（<code>read_clock()</code> 在 <code>BEGIN IMMEDIATE</code> 之後呼叫）。開始時間的判斷與寫入的 <code>created_at</code> 使用同一個值。</p>
+<p>資料庫還有第二道防線：部分唯一索引 <code>ux_signups_active</code> 限制同一志工在同一班別只能有一筆非取消的報名。即使應用程式的檢查被略過，資料庫也會拒絕重複的有效報名。名額上限沒有資料庫約束，只靠寫入鎖保證。</p>
+
+<h3>3.5 身分與介面</h3>
+<p>網頁的「目前身分」下拉選單決定每個請求送出的 <code>X-Role</code> 與 <code>X-Volunteer-Id</code>（<code>static/app.js</code> 的 <code>api</code> 函式）。伺服器直接相信這兩個標頭。這不是登入，任何能連到伺服器的人都能選擇身分（README 第 8 節）。</p>
+
+<h2>4 程式碼</h2>
+
+<h3>4.1 報名規則與交易</h3>
+<p><code>signups.sign_up</code> 包含全部報名規則。順序與 3.2 相同。</p>
+<pre data-src="vsched/signups.py" data-symbol="sign_up"></pre>
+
+<p><code>_is_ended</code> 判斷班別是否已結束，其結果同時用於報名檢查與志工班別清單的 <code>ended</code> 欄位。</p>
+<pre data-src="vsched/signups.py" data-symbol="_is_ended"></pre>
+
+<p><code>db.tx</code> 把整個報名檢查與寫入包在 <code>BEGIN IMMEDIATE</code> 中，失敗時回滾。</p>
+<pre data-src="vsched/db.py" data-symbol="tx"></pre>
+
+<h3>4.2 HTTP 處理函式</h3>
+<p><code>_create_signup</code> 讀取請求內容，檢查志工只能替自己報名，並設定 <code>source</code> 與 <code>enforce_start</code>。只有志工身分會設定 <code>enforce_start</code>。</p>
+<pre data-src="vsched/server.py" data-symbol="_create_signup"></pre>
+
+<h3>4.3 網頁：班別卡片</h3>
+<p><code>shiftCard</code> 決定卡片上的人數文字、狀態標籤與唯一的操作按鈕。已開始的班別不產生按鈕。</p>
+<pre data-src="static/app.js" data-symbol="shiftCard"></pre>
+
+<h2>5 測試證據</h2>
+<p><code>tests/test_signups.py</code> 共 <span data-fact="tests_module:tests.test_signups"></span> 個測試。與本功能相關的測試類別如下：</p>
+<ul>
+<li><code>SignUpCapacityTests</code>：名額、候補、同時段候補衝突。</li>
+<li><code>SignUpValidationTests</code>：重複報名、時段衝突、未知志工與班別、停權、解除後報名。</li>
+<li><code>SignUpClockTests</code>：時間在寫入交易中讀取，候補依時間排序。</li>
+<li><code>ConcurrencyTests</code>：20 個執行緒同時報名 3 席班別。</li>
+<li><code>StartDeadlineSignUpTests</code>：開始時間邊界與拒絕時不寫入資料。</li>
+<li><code>StartDeadlineClockTests</code>：報名只讀取一次時間，並在交易內讀取。</li>
+<li><code>EndedFlagTests</code>：班別清單與報名清單的 <code>ended</code> 欄位。</li>
+</ul>
+<p>HTTP 測試位於 <code>tests/test_http_e2e.py</code>：<code>IdentityAndAuthTests</code>、<code>SuspensionTests</code>、<code>StartTimeHttpTests</code>、<code>ConcurrencyTests</code>。這些測試在測試程序內啟動伺服器，使用固定時鐘。</p>
+
+<p><strong>尚未覆蓋的項目</strong></p>
+<ul>
+<li>AC-14（志工只能替自己報名）沒有自動化測試。程式碼已實作，但未被測試驗證。</li>
+<li>AC-1 的卡片數字（已報、剩餘、候補人數）沒有單元測試直接斷言。<code>list_shifts_for_volunteer</code> 的人數欄位沒有測試。這些數字只有截圖與冒煙測試檢查 6a 驗證。</li>
+<li>冒煙測試（<code>tests/ui_smoke/run.mjs</code>）不屬於 <code>unittest discover</code>，本文件未重新執行。檢查 7 與 6a 的結果取自 README 第 9 節。</li>
+</ul>
+
+<h2>6 已知限制與待 PM 確認事項</h2>
+
+<h3>6.1 PM 已確認的規則</h3>
+<ul>
+<li>報名與取消只能在班別開始時間之前進行，開始後該班別顯示為「已結束」（PM 回覆 Q6，2026-12-08）。</li>
+<li>系統不做任何自動通知（PM 回覆 Q5）。報名結果只顯示在操作者自己的畫面上。</li>
+</ul>
+
+<h3>6.2 假設與限制</h3>
+<ul>
+<li><strong>A1（尚待 PM 確認）</strong>：隊長代報不受開始時間限制。隊長的代報表單會列出所有班別，包括已結束的班別，程式不會隱藏它們（<code>proxyForm</code>）。</li>
+<li><strong>時鐘</strong>：班別開始判斷使用伺服器本地時間，沒有時區與日光節約時間的處理（README 第 8 節第 3 點）。</li>
+<li><strong>身分</strong>：身分是下拉選單，不是登入。若伺服器開放到區域網路，任何人都可以送出隊長身分的請求（README 第 8 節）。</li>
+<li><strong>忙碌</strong>：並行量大時，等待寫入鎖超過 5 秒的報名回傳 503 <code>BUSY</code>，志工需要重新送出。</li>
+<li><strong>同一天的多個班別</strong>：同一天上午與下午都可以報名，程式沒有每週或每日的報名上限。</li>
+</ul>
+
+<h3>6.3 待 PM 回答的問題（與本功能相關）</h3>
+<ul>
+<li>Q11：每週或每月最多能報幾班？一天上午和下午都報是否允許？目前程式允許，沒有上限。</li>
+<li>Q6 子題：開始前多久要提醒隊長？PM 未回答，系統目前沒有提醒。</li>
+</ul>
+
+<h3>6.4 尚未在瀏覽器中驗證</h3>
+<ul>
+<li>冒煙測試檢查 6b（時段衝突標籤「✖ 時段衝突不可報」）在最近一次執行中為 SKIP，因為示範資料沒有同日同時段的班別（README 第 9 節）。</li>
+</ul>

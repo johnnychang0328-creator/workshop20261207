@@ -1,0 +1,142 @@
+<h2>1 使用者故事與驗收條件</h2>
+
+<p><strong>使用者故事（PM 規格第 5 項「出勤與停權」）：</strong>身為隊長，我想要系統根據 11 月出勤紀錄自動停權缺席過多的志工，以便看到停權名單，並在確認原因後解除停權（PM 回覆 Q2、Q16）。</p>
+
+<table>
+<thead><tr><th>編號</th><th>驗收條件</th><th>證據</th></tr></thead>
+<tbody>
+<tr><td>AC-5-1</td><td>出勤只來自 <code>data/attendance_nov.json</code>，結果只有「出席」與「缺席」。</td><td>資料中 99 筆出席、9 筆缺席，沒有其他值。<code>vsched/seed.py</code> <code>_seed_main</code> 的出勤迴圈會拒絕其他結果（代碼 <code>invalid_result</code>）。測試：<code>tests/test_seed.py</code> <code>SeedTests.test_volunteer_v011_has_two_absences</code>。</td></tr>
+<tr><td>AC-5-2</td><td>同一人、同一日期、同一時段的缺席只算 1 次。V010 因此不停權。</td><td><code>tests/test_rules.py</code> <code>SuspensionDerivationTests.test_v010_with_one_absence_after_dedup_is_not_suspended</code>；<code>tests/test_seed.py</code> <code>SeedTests.test_volunteer_v010_has_one_absence</code>。</td></tr>
+<tr><td>AC-5-3</td><td>缺席達 2 次（不同日期）的志工停權。V011 在 2026-11-04 與 2026-11-06 各缺席一次，因此停權。</td><td><code>tests/test_rules.py</code> <code>SuspensionDerivationTests.test_v011_is_suspended_with_two_absences_on_derived_dates</code>。</td></tr>
+<tr><td>AC-5-4</td><td>門檻 <code>SUSPEND_THRESHOLD = 2</code> 是程式常數。停權狀態每次從出勤紀錄計算，不寫入資料表。</td><td><code>tests/test_rules.py</code> <code>SuspensionDerivationTests.test_suspend_threshold_constant_is_two</code>。資料表 <code>volunteers</code> 沒有停權欄位（<code>vsched/db.py</code> <code>SCHEMA</code>）。</td></tr>
+<tr><td>AC-5-5</td><td>停權志工報名時被拒絕（403 <code>SUSPENDED</code>），訊息列出每個缺席日期與時段。</td><td><code>tests/test_http_e2e.py</code> <code>SuspensionTests.test_suspended_signup_lists_absence_dates</code>；<code>tests/test_signups.py</code> <code>SignUpValidationTests.test_suspended_volunteer_raises_suspended_with_absence_dates_in_message</code>。畫面見圖 2。</td></tr>
+<tr><td>AC-5-6</td><td>解除停權時原因必填，空白或只有空格會回傳 400 <code>BAD_REQUEST</code>。</td><td><code>tests/test_http_e2e.py</code> <code>SuspensionTests.test_captain_lift_requires_reason_and_is_recorded_once</code>；<code>tests/test_rules.py</code> <code>LiftSuspensionTests.test_blank_or_whitespace_reason_raises_bad_request_and_writes_nothing</code>；<code>tests/test_seed.py</code> <code>SchemaConstraintTests.test_suspension_lift_blank_reason_rejected</code>。</td></tr>
+<tr><td>AC-5-7</td><td>解除紀錄只新增、不修改或刪除，記錄原因、解除人（<code>lifted_by</code>）與時間。同一人第二次解除回傳 409 <code>NOT_SUSPENDED</code>。</td><td><code>tests/test_rules.py</code> <code>LiftSuspensionTests.test_successful_lift_inserts_one_row_and_clears_suspension</code>；<code>LiftSuspensionTests.test_second_lift_raises_not_suspended_and_keeps_one_row</code>。</td></tr>
+<tr><td>AC-5-8</td><td>解除後，該志工在已報名候補的班別會依順序補位。</td><td><code>tests/test_signups.py</code> <code>FillOpenSeatsTests.test_lifted_suspended_waitlister_is_promoted_by_fill_after_lift</code>；<code>tests/test_importer.py</code> <code>PaperAfterLiftTests.test_lifted_v011_is_accepted_into_s003</code>。</td></tr>
+<tr><td>AC-5-9</td><td>解除後，即使之後又有缺席紀錄，也不會重新停權。</td><td>程式判斷為 <code>suspended = 缺席次數 ≥ 2 且沒有解除紀錄</code>（<code>vsched/rules.py</code> <code>suspension_status</code>）。沒有測試直接覆蓋「解除後新增缺席」這個情況。</td></tr>
+<tr><td>AC-5-10</td><td>隊長在「志工與停權」頁看到每位志工的停權狀態、缺席日期與解除紀錄，並能解除停權。</td><td><code>tests/test_rules.py</code> <code>VolunteerStatusListTests.test_only_v011_is_suspended_on_fresh_seed</code>；<code>VolunteerStatusListTests.test_v011_drops_out_of_suspended_list_after_lift</code>。畫面見圖 1 與圖 4。</td></tr>
+<tr><td>AC-5-11</td><td>志工看不到自己的停權狀態。狀態只在隊長的路由中回傳。</td><td>路由 <code>GET /api/captain/volunteers</code> 要求隊長身分（<code>vsched/server.py</code> <code>ROUTES</code>）。志工身分只在報名被拒時才會收到停權資訊（錯誤內容中的缺席日期）。沒有測試直接覆蓋「志工看不到狀態」這個要求。</td></tr>
+<tr><td>AC-5-12</td><td>名冊外的出勤（V031）與重複紀錄列入「資料異常紀錄」。</td><td><code>tests/test_seed.py</code> <code>UnknownAttendanceSeedTests.test_real_data_keeps_the_unknown_record_in_attendance_unknown</code>；<code>UnknownAttendanceSeedTests.test_duplicate_unknown_record_keeps_first_and_logs_later_copy</code>。畫面見圖 5。</td></tr>
+</tbody>
+</table>
+
+<h2>2 操作流程與截圖</h2>
+
+<p>隊長在頂端分頁選「志工與停權」。名單中 V011 顯示「⚠ 停權中」，下方列出兩個缺席日期。未停權的志工顯示「✔ 正常」。V010 只有 1 次缺席，所以仍是正常。</p>
+<figure data-shot="us5-volunteers"></figure>
+
+<p>V011 嘗試報名 2026-12-14 下午 13:30–17:00 兒科遊戲室（S002）。系統拒絕報名，並在頁面頂端顯示停權訊息，訊息中列出 2026-11-04 與 2026-11-06 兩個缺席時段。志工不會事先在別處看到自己的停權狀態，只有在報名時才會看到。</p>
+<figure data-shot="us5-suspended-msg"></figure>
+
+<p>解除停權需要原因。隊長在 V011 的列上按「解除停權」，展開表單後直接按「確認解除」，前端會先檢查原因是否為空。畫面顯示「請填寫解除原因」，停權狀態不變。</p>
+<figure data-shot="us5-lift-empty"></figure>
+
+<p>填寫原因後按「確認解除」，頁面頂端顯示「已解除停權：志工11（虛構）」。V011 的狀態改為「✔ 已解除停權」，並列出原因、解除人（captain）與時間。</p>
+<figure data-shot="us5-lift-done"></figure>
+
+<p>「資料異常紀錄」位於「紙本匯入」分頁（<code>static/app.js</code> <code>buildImport</code>）。這份清單列出來自種子資料的 4 筆異常：V031 的未知志工紀錄，以及 A105、A106、A107 三筆重複紀錄。</p>
+<figure data-shot="us5-data-issues"></figure>
+
+<h2>3 運作說明</h2>
+
+<h3>出勤來源與去重</h3>
+<p>出勤只來自 <code>data/attendance_nov.json</code>，共 108 筆。第一次建立資料庫時，<code>seed._seed_main</code> 會依「日期、時段、志工編號」去重，保留第一筆。後來的重複紀錄寫入資料異常紀錄，<code>attendance</code> 資料表也有 <code>UNIQUE(date, slot, volunteer_id)</code> 限制。去重後，名冊內志工的紀錄寫入 <code>attendance</code>，共 104 筆（108 筆減去 3 筆重複與 1 筆未知志工）。下表列出重複與未知志工的 4 筆處理結果。</p>
+
+<table>
+<thead><tr><th>紀錄</th><th>志工</th><th>日期與時段</th><th>結果</th><th>處理</th></tr></thead>
+<tbody>
+<tr><td>A005</td><td>V010</td><td>2026-11-03 上午</td><td>缺席</td><td>保留（第一筆）</td></tr>
+<tr><td>A105</td><td>V010</td><td>2026-11-03 上午</td><td>缺席</td><td>與 A005 重複，只寫入資料異常紀錄</td></tr>
+<tr><td>A041</td><td>V023</td><td>2026-11-12 下午</td><td>出席</td><td>保留（第一筆）</td></tr>
+<tr><td>A106</td><td>V023</td><td>2026-11-12 下午</td><td>出席</td><td>與 A041 重複，只寫入資料異常紀錄</td></tr>
+<tr><td>A078</td><td>V001</td><td>2026-11-22 上午</td><td>出席</td><td>保留（第一筆）</td></tr>
+<tr><td>A107</td><td>V001</td><td>2026-11-22 上午</td><td>出席</td><td>與 A078 重複，只寫入資料異常紀錄</td></tr>
+<tr><td>A108</td><td>V031</td><td>2026-11-18 上午</td><td>缺席</td><td>V031 不在名冊，存入 <code>attendance_unknown</code>，並寫入資料異常紀錄</td></tr>
+</tbody>
+</table>
+
+<p>去重後的結果是：V010 有 1 次缺席，因此不停權。V011 有 2 次缺席（A012 的 2026-11-04 下午、A020 的 2026-11-06 下午），因此停權。全部名冊中只有 V011 停權。</p>
+
+<h3>停權規則</h3>
+<p><code>rules.suspension_status</code> 計算缺席次數。若次數達到 <code>SUSPEND_THRESHOLD = 2</code>，而且沒有任何解除紀錄，就是停權。這個狀態不寫入資料表，每次查詢時重新計算。<code>rules.absences</code> 沒有月份條件。目前只限 11 月，是因為 <code>attendance</code> 只會由 11 月的檔案填入，不是規則本身的限制。PM 回覆（Q2）明確要求只看 11 月。</p>
+
+<h3>報名被拒絕的訊息</h3>
+<p>報名時，<code>sign_up</code> 的檢查順序是：UNKNOWN_VOLUNTEER、UNKNOWN_SHIFT、SHIFT_STARTED（只限志工身分）、SUSPENDED、DUPLICATE_SIGNUP、SLOT_CONFLICT、名額。停權檢查適用於所有身分，隊長代報也會被擋。訊息由 <code>rules.suspension_message</code> 產生，格式為「姓名因缺席紀錄過多已被停權，無法報名。缺席日期：日期 時段、…」。</p>
+
+<h3>解除停權</h3>
+<p>只有隊長可以解除（<code>POST /api/captain/suspensions/{vid}/lift</code>）。原因會去除前後空白，空白時拒絕寫入。解除人固定寫入 <code>captain</code>，因為所有隊長共用同一個身分（README 第 8 節）。解除紀錄寫入 <code>suspension_lifts</code>，這張表只有 <code>rules.lift_suspension</code> 會寫入。</p>
+
+<p>解除的處理在同一個交易中完成：先寫入解除紀錄，再對該志工有候補的班別執行 <code>fill_open_seats_for_volunteer</code>。如果其中一步失敗，兩步都會回復。這是從程式碼讀出的行為，沒有測試直接驗證回復。</p>
+
+<p>已報名的班別不會因停權被取消。這些有效報名會列在總覽的 <code>suspended_signups</code> 中，隊長可以看到。</p>
+
+<h3>PM 回覆與目前實作</h3>
+<table>
+<thead><tr><th>PM 回覆</th><th>目前實作</th></tr></thead>
+<tbody>
+<tr><td>只看 11 月；同人同日同時段重複只算 1 次（Q2）</td><td>出勤來源只有 11 月檔案；去重在種子資料時完成</td></tr>
+<tr><td>停權後由隊長手動解除，並填寫原因（Q2）</td><td>沒有自動期滿；<code>lift_suspension</code> 要求非空白原因</td></tr>
+<tr><td>志工平時看不到停權狀態，只有報名時會看到缺席日期（Q16）</td><td>停權訊息只在報名被拒時回傳；狀態路由只限隊長</td></tr>
+<tr><td>隊長要能看到停權名單，以便解除（Q16）</td><td>「志工與停權」分頁</td></tr>
+<tr><td>不做自動通知（Q5）</td><td>沒有任何通知程式</td></tr>
+</tbody>
+</table>
+
+<h2>4 程式碼</h2>
+
+<p>停權的計算：缺席查詢與停權狀態。</p>
+<pre data-src="vsched/rules.py" data-lines="13-43"></pre>
+
+<p>解除停權：驗證原因、寫入不可修改的解除紀錄。</p>
+<pre data-src="vsched/rules.py" data-symbol="lift_suspension"></pre>
+
+<p>停權訊息：報名被拒時顯示的文字。</p>
+<pre data-src="vsched/rules.py" data-symbol="suspension_message"></pre>
+
+<p>出勤去重：種子資料的迴圈，依日期、時段、志工保留第一筆，未知志工與重複紀錄寫入資料異常紀錄。</p>
+<pre data-src="vsched/seed.py" data-lines="73-100"></pre>
+
+<p>解除停權的 HTTP 處理函式：解除與補位在同一個交易中。</p>
+<pre data-src="vsched/server.py" data-symbol="_lift_suspension"></pre>
+
+<p>隊長畫面的解除表單：按鈕展開表單，空白原因在前端擋下。</p>
+<pre data-src="static/app.js" data-symbol="liftControls"></pre>
+
+<h2>5 測試證據</h2>
+
+<p>下表列出與本功能相關的測試。各測試檔的測試數量：<code>tests/test_rules.py</code> 有 <span data-fact="tests_module:tests.test_rules"></span> 項，<code>tests/test_seed.py</code> 有 <span data-fact="tests_module:tests.test_seed"></span> 項，<code>tests/test_http_e2e.py</code> 有 <span data-fact="tests_module:tests.test_http_e2e"></span> 項。本節列出的是測試名稱與程式碼位置，本文件不重新執行測試。</p>
+
+<table>
+<thead><tr><th>測試檔</th><th>測試類別與方法</th><th>證明的內容</th></tr></thead>
+<tbody>
+<tr><td><code>tests/test_rules.py</code></td><td><code>SuspensionDerivationTests</code>：V011 停權、V010 不停權、門檻常數</td><td>AC-5-2、AC-5-3、AC-5-4</td></tr>
+<tr><td><code>tests/test_rules.py</code></td><td><code>LiftSuspensionTests</code>：空白原因、非停權者解除、單次解除、出勤不變</td><td>AC-5-6、AC-5-7</td></tr>
+<tr><td><code>tests/test_rules.py</code></td><td><code>VolunteerStatusListTests</code>：停權名單與解除後移出</td><td>AC-5-10</td></tr>
+<tr><td><code>tests/test_seed.py</code></td><td><code>SeedTests</code>、<code>UnknownAttendanceSeedTests</code>、<code>SchemaConstraintTests</code></td><td>AC-5-1、AC-5-2、AC-5-6、AC-5-12</td></tr>
+<tr><td><code>tests/test_http_e2e.py</code></td><td><code>SuspensionTests</code>：停權報名的訊息、解除原因與單次解除</td><td>AC-5-5、AC-5-6、AC-5-7</td></tr>
+<tr><td><code>tests/test_signups.py</code></td><td><code>SignUpValidationTests</code>、<code>FillOpenSeatsTests</code></td><td>AC-5-5、AC-5-8</td></tr>
+<tr><td><code>tests/test_importer.py</code></td><td><code>PaperAfterLiftTests</code></td><td>AC-5-8（紙本匯入後，解除的志工可以進入名單）</td></tr>
+</tbody>
+</table>
+
+<h2>6 已知限制與待 PM 確認事項</h2>
+
+<h3>已由 PM 回答的事項</h3>
+<ul>
+<li>只看 11 月的出勤，同人同日同時段重複只算 1 次（Q2-b、Q2-d 的去重部分）。</li>
+<li>停權後只能由隊長手動解除，並填寫原因。PM 沒有指定固定期間，因此「停權期限」（Q2-a）實際上是沒有期限，直到解除。</li>
+<li>不做自動通知，志工也看不到自己的停權狀態（Q5、Q16）。</li>
+</ul>
+
+<h3>尚未回答或需要確認的事項</h3>
+<ul>
+<li><strong>Q2-c 請假與臨時取消：</strong>出勤只有出席與缺席，沒有請假的結果，請假算不算缺席沒有定義。</li>
+<li><strong>Q2-e 解除後再缺席：</strong>程式會保留解除狀態，不會重新停權。PM 尚未確認這是否正確。</li>
+<li><strong>Q2-f 已報名班別：</strong>程式不會自動取消停權志工的既有報名，只在總覽標示。PM 尚未確認。</li>
+<li><strong>隊長代報的停權：</strong>停權檢查適用於隊長代報。PM 文字沒有提到這一點。</li>
+<li><strong>Q16 訊息用詞：</strong>停權訊息文字是否需要調整，PM 尚未決定。</li>
+<li><strong>月份範圍：</strong>停權計算沒有月份條件，只限 11 月是資料來源決定的。若日後匯入其他月份的出勤，會合併計算。</li>
+<li><strong>解除人：</strong>所有隊長都記為 <code>captain</code>，無法分辨是哪一位隊長解除（README 第 8 節）。</li>
+<li><strong>未證實的部分：</strong>解除與補位在同一交易中（程式碼讀取）；解除後再缺席不會重新停權（程式碼讀取，沒有測試）。</li>
+<li><strong>資料異常 A105 至 A107：</strong>是重複輸入，還是真的發生兩次，PM 尚未確認。若是真的發生兩次，V010 會停權，紙本匯入的結果也會改變（PM 的資料問題表）。</li>
+</ul>

@@ -1,0 +1,51 @@
+{
+  "import_id": 1,
+  "total": 32,
+  "accepted": 28,
+  "confirmed": 24,
+  "waitlist": 4,
+  "rejected": [
+    {
+      "row": 11,
+      "volunteer_id": "V011",
+      "shift_id": "S003",
+      "code": "SUSPENDED",
+      "message": "志工11（虛構）因缺席紀錄過多已被停權，無法報名。缺席日期：2026-11-04 下午 13:30–17:00、2026-11-06 下午 13:30–17:00"
+    },
+    {
+      "row": 18,
+      "volunteer_id": "V001",
+      "shift_id": "S001",
+      "code": "DUPLICATE_SIGNUP",
+      "message": "已報名過此班別"
+    },
+    {
+      "row": 19,
+      "volunteer_id": "V031",
+      "shift_id": "S004",
+      "code": "UNKNOWN_VOLUNTEER",
+      "message": "找不到志工：V031"
+    },
+    {
+      "row": 20,
+      "volunteer_id": "V020",
+      "shift_id": "S027",
+      "code": "UNKNOWN_SHIFT",
+      "message": "找不到班別：S027"
+    }
+  ],
+  "demoted": [
+    {
+      "signup_id": 8,
+      "volunteer_id": "V003",
+      "name": "志工03（虛構）",
+      "shift_id": "S003",
+      "from": "confirmed",
+      "to": "waitlist",
+      "position": 1
+    }
+  ],
+  "moved_up": [],
+  "not_rebalanced": [],
+  "demoted_count": 1
+}

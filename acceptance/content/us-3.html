@@ -1,0 +1,83 @@
+<h2>1 使用者故事與驗收條件</h2>
+<p>PM 規格第 3 項：隊長總覽與匯出。</p>
+<p>身為隊長，我想要一眼看出每個班別缺幾人，並能下載報表，以便及時補人，也能把名單交給院方。</p>
+<table>
+<tr><th>編號</th><th>驗收條件</th><th>證據</th></tr>
+<tr><td>AC-1</td><td>每班狀態依序判定：已確認人數低於最少人數為「人手不足」；已確認人數達容量為「額滿」；其餘為「正常」。</td><td><code>reports._state</code>；<code>OverviewTests.test_shift_with_one_confirmed_of_min_one_is_ok</code>、<code>OverviewTests.test_shift_with_confirmed_reaching_capacity_is_full</code></td></tr>
+<tr><td>AC-2</td><td>每班列出名額、最低人數、已確認、候補、剩餘名額與缺額。示範資料的最低人數為 2，空班缺 2 人。</td><td><code>reports.overview</code>；<code>OverviewTests.test_fresh_seed_has_26_short_shifts_each_short_by_two</code></td></tr>
+<tr><td>AC-3</td><td>摘要的人手不足、正常、額滿三個數字加總等於班別數。</td><td><code>OverviewTests.test_summary_counts_add_up_to_shift_count</code></td></tr>
+<tr><td>AC-4</td><td>勾選「只看人手不足」只過濾班別明細，摘要仍計入全部班別。</td><td><code>OverviewTests.test_only_short_hides_ok_and_full_shifts</code>；<code>PaperImportAndOverviewTests.test_overview_after_import_marks_full_and_short_shifts</code>（<code>only_short=1</code> 得 19 班）</td></tr>
+<tr><td>AC-5</td><td>停權志工的有效報名列在「停權者的有效報名」，已取消的報名不列。</td><td><code>OverviewTests.test_suspended_volunteer_active_signup_is_flagged</code>；<code>OverviewTests.test_cancelled_signup_of_suspended_volunteer_is_not_flagged</code></td></tr>
+<tr><td>AC-6</td><td>班別名單分為已確認（含來源）與候補（含順位）。</td><td><code>reports.roster</code>；<code>PaperReorderHttpTests.test_online_volunteer_is_demoted_by_sample_import_and_roster_shows_it</code>；圖 <code>us3-roster</code></td></tr>
+<tr><td>AC-7</td><td>三個 CSV 下載：UTF-8 含 BOM、標題列為中文、回應帶 <code>Content-Disposition: attachment</code>。</td><td><code>ExportTests.test_overview_csv_has_bom_header_and_one_row_per_shift</code>；<code>ExportTests.test_signups_csv_has_bom_and_active_signups</code>；<code>ExportTests.export</code>（斷言 attachment）</td></tr>
+<tr><td>AC-8</td><td>儲存格以 <code>=</code>、<code>+</code>、<code>-</code>、<code>@</code> 開頭時前面加單引號；數字不加。</td><td><code>ToCsvTests.test_formula_like_strings_get_a_leading_apostrophe</code>；<code>ToCsvTests.test_numeric_values_are_not_altered</code></td></tr>
+<tr><td>AC-9</td><td>總覽與匯出只限隊長。無身分回 401，志工回 403。</td><td><code>IdentityAndAuthTests.test_protected_routes_without_identity_are_401</code>；<code>IdentityAndAuthTests.test_volunteer_on_captain_route_is_403</code>。匯出路由與總覽共用 <code>"captain"</code> 規則，但沒有只針對匯出路由的 403 測試。</td></tr>
+</table>
+
+<h2>2 操作流程與截圖</h2>
+<p>隊長在頂端分頁選「總覽」，頁面先顯示摘要三個數字與班別明細。人手不足的列以淡色底標示，狀態欄寫出缺少人數。下圖是匯入紙本報名之後的畫面，因此 S003 已額滿，並有 1 位候補。</p>
+<figure data-shot="us3-overview"></figure>
+<p>勾選「只看人手不足」後，班別明細只留下人手不足的班別，摘要數字不變。</p>
+<figure data-shot="us3-only-short"></figure>
+<p>按班別列的「名單」鈕，頁面下方展開該班別的名單。圖中 S003 已確認 4 人，來源欄為「紙本匯入」，候補第 1 位是 V003，這是 US-4 的示範情境。</p>
+<figure data-shot="us3-roster"></figure>
+<p>「匯出」分頁有三個下載鈕：下載總覽、下載報名名單、下載時數報表。按鈕由瀏覽器下載檔案，檔名固定為 <code>overview.csv</code>、<code>signups.csv</code>、<code>hours.csv</code>。</p>
+<figure data-shot="us3-export"></figure>
+<p>下面兩段是匯出檔的前幾行，取自截圖流程中的實際回應，已去除 BOM。這些是文字擷取，不是畫面截圖。</p>
+<p>總覽 <code>overview.csv</code>（前 8 行）：</p>
+<pre data-text="shots/us3-overview.csv.txt"></pre>
+<p>報名名單 <code>signups.csv</code>（前 8 行）：</p>
+<pre data-text="shots/us3-signups.csv.txt"></pre>
+
+<h2>3 運作說明</h2>
+<ul>
+<li><strong>狀態判定。</strong>先比較最少人數，再比較容量：已確認 &lt; 最少人數為「人手不足」；已確認 ≥ 容量為「額滿」；其餘為「正常」。候補人數不計入已確認，因此候補再多也不會讓班別脫離人手不足。</li>
+<li><strong>缺額與剩餘名額。</strong>缺額 = max(0, 最少人數 − 已確認)；剩餘名額 = max(0, 名額 − 已確認)。畫面的「缺 N 人」就是缺額。</li>
+<li><strong>摘要與明細同源。</strong>摘要來自同一次 <code>overview</code> 計算。篩選 <code>only_short</code> 只縮減明細清單，摘要仍計入全部班別。</li>
+<li><strong>停權標示。</strong>停權與否由 <code>rules.suspension_status</code> 即時計算（規則見 US-5），不存在獨立欄位。只標示有效（已確認或候補）的報名。</li>
+<li><strong>名單順序。</strong>已確認依 <code>(created_at, id)</code> 排序；候補的順位是候補列中的排名，與志工首頁顯示的順位相同。</li>
+<li><strong>總覽 CSV。</strong>每班一列，不受 <code>only_short</code> 影響，欄位為班別編號、日期、時段、崗位、名額、最低人數、已確認、候補、剩餘名額、缺額、狀態（人手不足／正常／額滿）。</li>
+<li><strong>報名名單 CSV。</strong>只含有效報名（已確認與候補），依日期、時段、班別與狀態排序。欄位為報名編號、班別編號、日期、時段、崗位、志工編號、姓名、隊別、狀態、候補順位、來源（線上／隊長代報／紙本匯入）、報名時間。</li>
+<li><strong>格式。</strong>CSV 以 CRLF 換行，前面加 UTF-8 BOM，讓 Excel 正確顯示中文。數字欄不加單引號。</li>
+<li><strong>權限。</strong>身分由 <code>X-Role</code> 標頭決定。這是下拉選單，不是登入（見第 6 節）。</li>
+</ul>
+
+<h2>4 程式碼</h2>
+<p>狀態判定的規則在 <code>_state</code>。這個函式很短，三個分支的順序決定結果。</p>
+<pre data-src="vsched/reports.py" data-symbol="_state"></pre>
+<p>總覽的主要迴圈。每班先判定狀態、累計摘要，再依 <code>only_short</code> 決定是否放入清單。</p>
+<pre data-src="vsched/reports.py" data-lines="85-106"></pre>
+<p>CSV 的儲存格轉換。字串開頭若是公式符號，前面加單引號；數字原樣輸出。</p>
+<pre data-src="vsched/reports.py" data-symbol="_cell"></pre>
+<p><code>to_csv</code> 寫出標題列與資料列，換行為 CRLF，並回傳不含 BOM 的文字。BOM 由伺服器加上。</p>
+<pre data-src="vsched/reports.py" data-symbol="to_csv"></pre>
+<p>匯出路由的處理函式。它依路徑選擇欄位，加上 BOM，設定 <code>Content-Disposition</code> 與 <code>Cache-Control: no-store</code>。路由表（<code>vsched/server.py</code> 約第 422–426 行）把 <code>overview|signups|hours</code> 綁定到此函式，並要求 <code>"captain"</code> 角色。</p>
+<pre data-src="vsched/server.py" data-symbol="_export_csv"></pre>
+<p>前端的總覽面板。摘要三個數字、「只看人手不足」核取方塊、班別明細與「名單」鈕都在這裡產生。</p>
+<pre data-src="static/app.js" data-symbol="buildOverview"></pre>
+<p>其他相關程式：名單由 <code>reports.roster</code>（<code>vsched/reports.py</code> 第 135–197 行）產生；總覽路由 <code>_captain_overview</code> 讀取 <code>only_short</code> 參數（<code>vsched/server.py</code> 第 249–251 行）；身分與角色檢查在 <code>_authenticate</code>（<code>vsched/server.py</code> 第 169–188 行）；名單的 UI 在 <code>buildRoster</code>（<code>static/app.js</code> 第 364–387 行）。</p>
+
+<h2>5 測試證據</h2>
+<p>完整測試套件共 <span data-fact="tests_total"></span> 項，全部通過。與本功能直接相關的測試如下。</p>
+<table>
+<tr><th>測試類別</th><th>測試</th><th>涵蓋</th></tr>
+<tr><td><code>tests/test_reports.py</code> <code>OverviewTests</code></td><td>7 項，例如 <code>test_fresh_seed_has_26_short_shifts_each_short_by_two</code>、<code>test_only_short_hides_ok_and_full_shifts</code></td><td>狀態規則、摘要、篩選、停權標示</td></tr>
+<tr><td><code>tests/test_reports.py</code> <code>ToCsvTests</code>、<code>HoursCsvRowsTests</code></td><td>4 項，含公式注入與標題列</td><td>CSV 儲存格與標題</td></tr>
+<tr><td><code>tests/test_http_e2e.py</code> <code>ExportTests</code></td><td>5 項（含時數）</td><td>BOM、標題、Content-Disposition、列數</td></tr>
+<tr><td><code>tests/test_http_e2e.py</code> <code>IdentityAndAuthTests</code></td><td>4 項</td><td>401 與 403</td></tr>
+<tr><td><code>tests/test_http_e2e.py</code> <code>PaperImportAndOverviewTests</code></td><td><code>test_overview_after_import_marks_full_and_short_shifts</code></td><td>匯入後的總覽數字與 <code>only_short</code></td></tr>
+</table>
+<p>截圖中的摘要數字（人手不足 18、正常 5、額滿 3）與上表測試的 19、5、2 相差一個班別：S007 在截圖中是額滿，在測試中是人手不足。原因在示範畫面的準備步驟。US-1 的示範先讓 4 位志工（V002 至 V005）報名 S007，使它額滿；之後雖有取消與候補遞補，S007 最後仍是 4 人確認。紙本匯入與總覽畫面都接在這個狀態之後，因此 S007 計為額滿，人手不足少一班、額滿多一班，正常仍為 5 班。測試 <code>test_overview_after_import_marks_full_and_short_shifts</code> 則在全新的示範資料上只匯入紙本報名，S007 沒有任何報名，仍計為人手不足，因此得 19、5、2。兩組數字都正確，但不可混用。</p>
+
+<h2>6 已知限制與待 PM 確認事項</h2>
+<table>
+<tr><th>編號</th><th>項目</th><th>說明</th></tr>
+<tr><td>L-1</td><td class="warn">身分不是登入</td><td>隊長角色只靠 <code>X-Role</code> 標頭與下拉選單決定，任何能連到本機埠號的人都能送出隊長請求（README 第 8 節第 1 點）。系統不可開放給區域網路。</td></tr>
+<tr><td>L-2</td><td class="warn">最低人數未經 PM 確認</td><td>每班 <code>min_people</code> 都是 2，來自示範資料。PM 未回答 Q10（2 人是否為正式最少人數，各崗位是否不同）。</td></tr>
+<tr><td>L-3</td><td class="warn">Excel 未實測</td><td>CSV 含 BOM 與 CRLF，但未用 Excel 開啟驗證（<code>pm-open-questions.md</code> 的 Q14 與已知限制）。PM 也未回答是否需要 xlsx 或 PDF。</td></tr>
+<tr><td>L-4</td><td class="warn">欄位與 PM 描述不完全一致</td><td>PM 說隊長匯出含「日期、班別、志工、狀態」。報名名單的班別欄是「班別編號」，志工欄拆成「志工編號」與「姓名」，另有「時段」與「崗位」。總覽 CSV 沒有志工或班別名稱欄。待 PM 確認欄位是否足夠。</td></tr>
+<tr><td>L-5</td><td class="warn">公式注入的前置空白未有測試</td><td>README 第 6 節說明前置空白與定位字元會被忽略後才判斷。現有測試只涵蓋 <code>=</code>、<code>+</code>、<code>-</code>、<code>@</code> 直接開頭的情況。</td></tr>
+<tr><td>L-6</td><td class="warn">匯出含個人資料</td><td>名單 CSV 含志工姓名與隊別。README 第 6 節已提醒，匯出檔不可放入版本控制或公開分享。</td></tr>
+<tr><td>L-7</td><td>無自動通知</td><td>人手不足的班別不會通知任何人（PM Q5：不做自動通知）。隊長需自行聯絡志工。</td></tr>
+<tr><td>L-8</td><td>停權與班別總覽的關係</td><td>停權者的有效報名只標示，不自動取消（PM Q2-f 未回答；`pm-open-questions.md` 附錄 A 第 5 點）。</td></tr>
+</table>

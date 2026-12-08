@@ -1,0 +1,110 @@
+<h2>1 使用者故事與驗收條件</h2>
+
+<p><strong>使用者故事（PM 規格第 6 項「服務時數報表」）：</strong>身為隊長，我想要系統自動計算每位志工的服務時數並匯出，以便整理服務時數（PM 回覆 Q9、Q14）。</p>
+
+<table>
+<thead><tr><th>編號</th><th>驗收條件</th><th>證據</th></tr></thead>
+<tbody>
+<tr><td>AC-6-1</td><td>每筆出席紀錄的時數由班別時段字串計算。「上午 08:30–12:00」與「下午 13:30–17:00」都是 3.5 小時。</td><td><code>tests/test_reports.py</code> <code>SlotHoursTests.test_morning_and_afternoon_slots_are_three_and_a_half_hours</code>。</td></tr>
+<tr><td>AC-6-2</td><td>無法解析的時段字串會拋出 <code>ValueError</code>，不會被靜默計算。</td><td><code>tests/test_reports.py</code> <code>SlotHoursTests.test_unparseable_slot_raises_value_error</code>。</td></tr>
+<tr><td>AC-6-3</td><td>只有「出席」計入時數。缺席的時數是 0。</td><td><code>tests/test_reports.py</code> <code>HoursReportTests.test_every_row_hours_equal_attended_times_3_5</code>；<code>vsched/reports.py</code> <code>_tally</code> 只在出席時累加時數（程式碼讀取）。</td></tr>
+<tr><td>AC-6-4</td><td>同一人、同一日期、同一時段的重複出席只算一次。去重在出勤資料表的 <code>UNIQUE</code> 限制與種子資料處理中完成。</td><td><code>tests/test_seed.py</code> <code>SeedTests.test_volunteer_v010_has_one_absence</code>（去重的結果）；<code>tests/test_reports.py</code> <code>HoursReportTests.test_attended_and_absent_counts_match_deduplicated_json_for_every_volunteer</code>。</td></tr>
+<tr><td>AC-6-5</td><td>名冊 30 位志工都出現在報表中，即使沒有出勤紀錄。</td><td><code>tests/test_reports.py</code> <code>HoursReportTests.test_report_has_all_30_roster_volunteers_and_no_non_roster_id</code>。</td></tr>
+<tr><td>AC-6-6</td><td>V006 出席 7 次，服務時數 24.5 小時。</td><td><code>tests/test_reports.py</code> <code>HoursReportTests.test_v006_attended_seven_times_for_24_5_hours</code>；<code>tests/test_http_e2e.py</code> <code>ExportTests.test_hours_csv_has_thirty_rows_totals_and_v006_hours</code>。CSV 證據見第 2 節的文字節錄。</td></tr>
+<tr><td>AC-6-7</td><td>名冊外的志工（V031）列在合計之後，姓名為「未知志工」，不計入合計。</td><td><code>tests/test_reports.py</code> <code>UnknownVolunteerHoursTests.test_real_data_lists_v031_with_one_absence_and_no_hours</code>；<code>UnknownVolunteerHoursTests.test_totals_do_not_include_unknown_volunteers</code>；<code>tests/test_http_e2e.py</code> <code>ExportTests.test_hours_csv_lists_unknown_volunteer_after_totals</code>。</td></tr>
+<tr><td>AC-6-8</td><td>月份篩選為 <code>YYYY-MM</code>。留空表示全部月份。</td><td><code>tests/test_reports.py</code> <code>HoursReportTests.test_month_2026_11_matches_unfiltered_report</code>；<code>HoursReportTests.test_month_2026_10_has_no_attendance</code>。格式錯誤回傳 400 的路徑只在程式碼中（<code>vsched/reports.py</code> <code>_month_clause</code>），沒有測試。</td></tr>
+<tr><td>AC-6-9</td><td>CSV 使用 UTF-8 含 BOM，標題為 <code>編號,姓名,隊伍,出席次數,缺席次數,服務時數</code>，依序為名冊列、合計列、未知志工列。</td><td><code>tests/test_reports.py</code> <code>HoursCsvRowsTests.test_header_then_roster_then_totals_then_unknown_rows</code>；<code>tests/test_http_e2e.py</code> <code>ExportTests.test_hours_csv_has_thirty_rows_totals_and_v006_hours</code>。BOM 由 <code>vsched/server.py</code> <code>_export_csv</code> 加上。</td></tr>
+</tbody>
+</table>
+
+<h2>2 操作流程與截圖</h2>
+
+<p>隊長在頂端分頁選「時數報表」。頁面頂端有「月份（留空為全部）」欄位與「查詢」鈕。留空時，報表涵蓋全部出勤紀錄，這份資料全部都是 2026-11。</p>
+<figure data-shot="us6-hours"></figure>
+
+<p>圖中只列出前 3 位志工（V001 至 V003），其餘 27 位志工列省略。每列有出席次數、缺席次數與服務時數。表格的順序是名冊列、合計列（出席 97 次、缺席 7 次、服務時數 339.5 小時）、「以下志工編號不在名冊中，請確認」提示列，最後是 V031 列。V031 不在名冊中，出席次數是 0，缺席次數是 1。</p>
+
+<p>在月份欄位選擇 2026-11 後查詢，結果與留空時相同，因為所有出勤都在 11 月。截圖同樣只列前 3 位志工，之後是合計列、提示列與 V031 列。</p>
+<figure data-shot="us6-month"></figure>
+
+<p>匯出頁的「下載時數報表」產生 <code>hours.csv</code>。以下是該檔的前 8 行（UTF-8，BOM 已去除）。這段節錄只包含前 7 位志工，沒有合計列，也沒有 V031 列。這兩列的內容另見 AC-6-7 與第 3 節的範例。</p>
+<pre data-text="shots/us6-hours.csv.txt"></pre>
+
+<h2>3 運作說明</h2>
+
+<h3>時數的計算</h3>
+<p><code>reports.parse_slot_hours</code> 用正規表示式讀出時段字串的開始與結束時間，兩者相減後換算為小時。目前兩種時段字串都是 3.5 小時。時數不是寫死的常數：若將來有其他長度的時段，計算結果會跟著時段字串改變。</p>
+
+<h3>出席與缺席</h3>
+<p><code>reports.hours_report</code> 讀取出勤資料，依志工統計出席次數與缺席次數。只有出席會加總時數，缺席時數是 0。出勤中若某筆出席的時段無法解析，該筆不計入，其 ID 會列在 <code>skipped_slots</code>。目前資料中沒有這種情況。</p>
+
+<h3>範例：V006</h3>
+<p>V006 在 <code>data/attendance_nov.json</code> 有 7 筆出席紀錄，沒有缺席紀錄：A049（11-14 下午）、A059（11-17 下午）、A061（11-18 上午）、A074（11-21 上午）、A081（11-23 下午）、A085（11-24 下午）、A096（11-27 上午）。7 × 3.5 = <strong>24.5 小時</strong>。CSV 中對應的列是 <code>V006,志工06（虛構）,二隊,7,0,24.5</code>。</p>
+
+<h3>合計與未知志工</h3>
+<p>全部名冊的合計是出席 97 次、缺席 7 次、服務時數 339.5 小時（以程式的計算為準，與資料逐筆核對一致）。如果不去重，出席會變成 99 次、時數 346.5 小時，差距來自 A106（V023）與 A107（V001）兩筆重複的出席，每筆 3.5 小時。</p>
+
+<p>V031 的紀錄是 A108（2026-11-18 上午，缺席）。V031 不在名冊中，因此不計入合計。報表在名冊列之後，以「未知志工」列出 V031，CSV 中的姓名為「未知志工（不在名冊）」，隊伍空白。</p>
+
+<h3>CSV 匯出</h3>
+<p>匯出路由 <code>GET /api/captain/export/hours.csv</code> 只允許隊長（<code>vsched/server.py</code> <code>ROUTES</code>）。檔案開頭加上 BOM（<code>\ufeff</code>），內容由 <code>reports.to_csv</code> 產生，<code>_cell</code> 會在以 <code>=</code>、<code>+</code>、<code>-</code>、<code>@</code> 開頭的文字前加上單引號。</p>
+
+<h2>4 程式碼</h2>
+
+<p>時段字串轉換為小時數。</p>
+<pre data-src="vsched/reports.py" data-symbol="parse_slot_hours"></pre>
+
+<p>時數報表：名冊志工、合計與名冊外志工。</p>
+<pre data-src="vsched/reports.py" data-symbol="hours_report"></pre>
+
+<p>CSV 列的組成：名冊列、合計列（只含名冊）、未知志工列。</p>
+<pre data-src="vsched/reports.py" data-symbol="hours_csv_rows"></pre>
+
+<p>隊長時數路由：月份參數交給 <code>hours_report</code> 驗證。</p>
+<pre data-src="vsched/server.py" data-symbol="_captain_hours"></pre>
+
+<p>CSV 匯出路由：加上 BOM，設定下載檔名。</p>
+<pre data-src="vsched/server.py" data-symbol="_export_csv"></pre>
+
+<p>隊長畫面的時數表：月份查詢、名冊列、合計與未知志工列。</p>
+<pre data-src="static/app.js" data-symbol="buildHours"></pre>
+
+<h2>5 測試證據</h2>
+
+<p>測試方法的數量：<code>tests/test_reports.py</code> 有 <span data-fact="tests_module:tests.test_reports"></span> 項，<code>tests/test_http_e2e.py</code> 有 <span data-fact="tests_module:tests.test_http_e2e"></span> 項。本節列出的是測試名稱與程式碼位置，本文件不重新執行測試。</p>
+
+<table>
+<thead><tr><th>測試檔</th><th>測試類別與方法</th><th>證明的內容</th></tr></thead>
+<tbody>
+<tr><td><code>tests/test_reports.py</code></td><td><code>SlotHoursTests</code></td><td>時段換算為 3.5 小時；無法解析時拋出 ValueError（AC-6-1、AC-6-2）</td></tr>
+<tr><td><code>tests/test_reports.py</code></td><td><code>HoursReportTests</code></td><td>30 位名冊志工、V006 的數字、與去重的 JSON 逐一相符、時數等於出席乘 3.5、合計等於各列加總、月份篩選（AC-6-3 至 AC-6-6、AC-6-8）</td></tr>
+<tr><td><code>tests/test_reports.py</code></td><td><code>UnknownVolunteerHoursTests</code></td><td>V031 的列、未知志工的排序與時數、合計不含未知志工、月份篩選（AC-6-7）</td></tr>
+<tr><td><code>tests/test_reports.py</code></td><td><code>HoursCsvRowsTests</code></td><td>CSV 標題、列的順序（名冊、合計、未知）、列數 32（AC-6-9）</td></tr>
+<tr><td><code>tests/test_http_e2e.py</code></td><td><code>ExportTests</code></td><td>CSV 含 30 列、合計、V006 的 7 次與 24.5；未知志工列在合計之後；JSON 中未知志工獨立列出（AC-6-6、AC-6-7、AC-6-9）</td></tr>
+<tr><td><code>tests/test_seed.py</code></td><td><code>SeedTests</code></td><td>V010 只有 1 次缺席（去重的結果）</td></tr>
+</tbody>
+</table>
+
+<h2>6 已知限制與待 PM 確認事項</h2>
+
+<h3>假設（PM 回覆的解讀）</h3>
+<ul>
+<li><strong>A3：</strong>合計列只含名冊內的志工，未知志工另列（PM 回覆沒有明說）。</li>
+<li><strong>A4：</strong>「次數」指出席次數。缺席次數是額外的欄位，保留它，讓只有缺席的 V031 不會顯示為 0 次 0 小時。</li>
+<li><strong>A5：</strong>「志工匯出」指每位志工的時數 CSV（<code>hours.csv</code>）。目前只有隊長可以下載。</li>
+</ul>
+
+<h3>未回答的問題</h3>
+<ul>
+<li><strong>遲到與早退（Q9）：</strong>是否扣時數，或只算實際到班的時數，PM 尚未回答。目前程式不接收實際到班時間，只計算排班時段。</li>
+<li><strong>湊整（Q9）：</strong>時數是否要四捨五入到 0.5 小時，PM 尚未回答。目前數字保留到小數點後兩位，沒有湊整。</li>
+<li><strong>證明格式與發給對象（Q14）：</strong>時數報表是發給志工個人（感謝狀、服務證明），還是只給隊長或主管，PM 尚未回答。目前沒有證明格式，也沒有簽核欄。</li>
+<li><strong>格式（Q14）：</strong>是否需要 Excel 或 PDF，PM 尚未回答。CSV 沒有用 Excel 實際驗證。</li>
+<li><strong>時段長度：</strong>3.5 小時來自時段字串，不是固定值。若之後有其他時段長度，PM 需要確認如何計算。</li>
+</ul>
+
+<h3>實作上的差異與限制</h3>
+<ul>
+<li><strong>欄位名稱：</strong>畫面表頭寫「志工編號」與「隊別」（<code>static/app.js</code> <code>buildHours</code>），CSV 的標題寫「編號」與「隊伍」。兩者不一致，PM 的用詞是「隊伍」，畫面尚未改為此名稱。</li>
+<li><strong>月份格式錯誤：</strong>畫面使用 <code>type=month</code>，瀏覽器只會送出有效月份或空白。直接呼叫 API 送出錯誤格式時，會回傳 400（程式碼路徑），但沒有測試。</li>
+</ul>

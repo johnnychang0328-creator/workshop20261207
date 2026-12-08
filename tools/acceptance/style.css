@@ -1,0 +1,111 @@
+@page { size: A4; margin: 16mm 14mm; }
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  color: #1d1d1f;
+  font-family: "Microsoft JhengHei", "PingFang TC", "Noto Sans CJK TC", "Noto Sans TC", sans-serif;
+  font-size: 10.5pt;
+  line-height: 1.6;
+}
+main { max-width: 100%; }
+/* Chinese text breaks at its normal opportunities. Long ASCII names (test ids, paths) may break inside a word. */
+p, li, code { overflow-wrap: break-word; }
+
+.cover { border-bottom: 2px solid #1d1d1f; margin-bottom: 7mm; padding-bottom: 3mm; }
+.cover-label { margin: 0; color: #5f6368; font-size: 10pt; letter-spacing: 0.08em; }
+.cover h1 { margin: 1mm 0 2mm; font-size: 20pt; }
+.cover-meta { margin: 0; color: #5f6368; font-size: 9.5pt; }
+
+h2 {
+  margin: 7mm 0 3mm;
+  padding-left: 2.5mm;
+  border-left: 4px solid #1d1d1f;
+  font-size: 13.5pt;
+  break-after: avoid;
+  break-inside: avoid;
+}
+h3 { margin: 5mm 0 2mm; font-size: 11pt; break-after: avoid; break-inside: avoid; }
+p { margin: 2mm 0; }
+/* An intro sentence stays on the page of the code block or figure it introduces. Chromium honours
+   break-after on a block, so a page never ends with a heading or an intro whose content starts on the next page. */
+p:has(+ .code), p:has(+ figure) { break-after: avoid; }
+ul, ol { margin: 2mm 0 2mm 6mm; padding: 0; }
+code { font-family: Consolas, "Courier New", monospace; font-size: 9.5pt; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; font-family: Consolas, "Courier New", monospace; font-size: 9pt; }
+
+figure { margin: 4mm 0; break-inside: avoid; }
+figure img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border: 1px solid #c9ccd1;
+}
+figcaption { margin-top: 1.5mm; color: #5f6368; font-size: 9.5pt; }
+.missing-note {
+  padding: 6mm 4mm;
+  border: 1.5px dashed #8a4b00;
+  background: #fff8ec;
+  color: #8a4b00;
+  text-align: center;
+}
+
+.code { margin: 3mm 0; }
+.code.short { break-inside: avoid; }
+.code-head {
+  padding: 1mm 2mm;
+  border: 1px solid #c9ccd1;
+  border-bottom: none;
+  background: #e9edf2;
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 9pt;
+  break-after: avoid;
+  break-inside: avoid;
+}
+pre.code-body,
+pre.textout {
+  margin: 0;
+  padding: 2mm 0;
+  border: 1px solid #c9ccd1;
+  background: #f4f6f8;
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 9pt;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+}
+.cl { display: block; padding: 0 2mm; break-inside: avoid; }
+.ln {
+  display: inline-block;
+  min-width: 2.6em;
+  margin-right: 3mm;
+  text-align: right;
+  color: #8a9099;
+  user-select: none;
+}
+
+/* Fixed layout: column widths come from the colgroup that build_pdfs.py computes (layout.py). */
+table {
+  width: 100%;
+  table-layout: fixed;
+  margin: 3mm 0;
+  border-collapse: collapse;
+  font-size: 9.5pt;
+  break-inside: avoid;
+}
+thead { display: table-header-group; }
+th, td {
+  padding: 1.5mm 2mm;
+  border: 1px solid #c9ccd1;
+  text-align: left;
+  vertical-align: top;
+  word-break: normal;
+  overflow-wrap: break-word;
+}
+th { background: #f4f6f8; }
+tr { break-inside: avoid; }
+td.ok { color: #1e6b3a; font-weight: 600; }
+td.warn { color: #8a4b00; font-weight: 600; }
+
+.fact { font-weight: 600; }

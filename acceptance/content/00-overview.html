@@ -1,0 +1,343 @@
+<h2>1. 專案目的與背景</h2>
+<p>醫院志工隊的班表原本全部用紙本排定。隊長每一期要電話聯絡約 40 到 50 人，志工超額報名或無聲取消，會讓班別超額或缺人。服務時數也要隊長手動加總。本系統是一個離線運作的小型網頁應用，目標如下：</p>
+<ul>
+<li>志工可以在網頁上報名與取消班別。</li>
+<li>隊長可以一眼看出各班的人手缺口。</li>
+<li>紙本報名可以批次匯入，並依登記時間排序。</li>
+<li>缺席達門檻即停權，解除停權需要填寫原因。</li>
+<li>服務時數與 CSV 匯出由系統計算。</li>
+</ul>
+<p>需求來源為 PM 規格的六項核心功能（US-1 至 US-6）。志工資料為虛構示範資料，姓名與編號都不是真人。</p>
+
+<h2>2. 系統概觀</h2>
+<ul>
+<li><strong>技術</strong>：Python 標準函式庫、SQLite、原生 JavaScript。沒有第三方套件，沒有 <code>requirements.txt</code>。Python 版本須為 3.11 以上。</li>
+<li><strong>啟動</strong>：在專案根目錄執行 <code>python app.py</code>，程式會印出本機網址（預設埠號 8000），用瀏覽器開啟即可。</li>
+<li><strong>離線</strong>：頁面不載入任何外部資源（CDN、字型或外部網址）。</li>
+<li><strong>身分</strong>：頁面頂端的「目前身分」下拉選單可選擇志工或隊長。這是介面上的切換，不是登入（見第 7 節）。</li>
+</ul>
+<p>圖 1 是志工首頁，圖 2 是隊長首頁，圖 3 是 375 px 寬的手機版志工首頁。</p>
+<figure data-shot="ov-home-volunteer"></figure>
+<figure data-shot="ov-home-captain"></figure>
+<figure data-shot="ov-mobile"></figure>
+
+<h2>3. 架構與資料模型</h2>
+<h3>3.1 模組對照</h3>
+<table>
+<thead><tr><th>路徑</th><th>職責</th></tr></thead>
+<tbody>
+<tr><td><code>app.py</code></td><td>命令列入口，解析 <code>--host</code>、<code>--port</code>、<code>--db</code>、<code>--open</code>、<code>--reset</code>。</td></tr>
+<tr><td><code>vsched/db.py</code></td><td>SQLite 連線（外鍵、WAL、忙碌等待 5 秒）、資料表定義 SCHEMA、交易包裝 <code>tx</code>。</td></tr>
+<tr><td><code>vsched/errors.py</code></td><td><code>RuleError</code>：業務錯誤的代碼、訊息與 HTTP 狀態。</td></tr>
+<tr><td><code>vsched/seed.py</code></td><td>首次從 <code>data/</code> 載入示範資料，並記錄資料問題；每次啟動補寫未知志工的出勤。</td></tr>
+<tr><td><code>vsched/rules.py</code></td><td>缺席計數、停權判斷（<code>SUSPEND_THRESHOLD = 2</code>）、解除停權、停權訊息。</td></tr>
+<tr><td><code>vsched/signups.py</code></td><td>報名、取消、開始時間判斷、候補遞補、依登記時間重新排序（<code>rebalance_shift</code>）。</td></tr>
+<tr><td><code>vsched/reports.py</code></td><td>時段時數、總覽、名單、時數報表、CSV 格式化。</td></tr>
+<tr><td><code>vsched/importer.py</code></td><td>紙本 CSV 匯入與示範檔載入。</td></tr>
+<tr><td><code>vsched/server.py</code></td><td>HTTP 伺服器、路由表、身分與 Host 檢查、靜態檔案、<code>--reset</code> 備份。</td></tr>
+<tr><td><code>static/</code></td><td>頁面 <code>index.html</code>，腳本 <code>ui.js</code>（共用元件）與 <code>app.js</code>（頁面邏輯），樣式 <code>style.css</code>。</td></tr>
+<tr><td><code>tests/</code></td><td>單元測試與 HTTP 端對端測試，另有 <code>tests/ui_smoke/</code> 瀏覽器冒煙測試（不在 <code>unittest discover</code> 之內）。</td></tr>
+<tr><td><code>data/</code></td><td>示範資料：志工名冊、班別、11 月出勤與紙本報名示範檔。</td></tr>
+<tr><td><code>tools/acceptance/</code></td><td>產生本驗收資料包的工具，不屬於產品。</td></tr>
+</tbody>
+</table>
+
+<h3>3.2 資料表（vsched/db.py）</h3>
+<p>資料表定義為模組常數 <code>SCHEMA</code>，由 <code>init_schema</code> 執行。下表依該常數整理。</p>
+<table>
+<thead><tr><th>資料表</th><th>主要欄位</th><th>用途</th></tr></thead>
+<tbody>
+<tr><td><code>volunteers</code></td><td>id（主鍵）、name、team</td><td>志工名冊，30 位（虛構）。</td></tr>
+<tr><td><code>shifts</code></td><td>id（主鍵）、date、slot、post、capacity（大於 0）、min_people（大於等於 0）</td><td>班別。<code>slot</code> 為時段字串，例如「上午 08:30–12:00」。</td></tr>
+<tr><td><code>signups</code></td><td>id（自動遞增）、volunteer_id、shift_id、status（confirmed、waitlist、cancelled）、source（web、captain、paper）、created_at、cancelled_at、cancelled_by、promoted_at</td><td>報名紀錄。部分唯一索引 <code>ux_signups_active</code> 只對非取消的紀錄限制同一志工同一班別只能有一筆，取消後可以重新報名。</td></tr>
+<tr><td><code>attendance</code></td><td>id（主鍵）、date、slot、volunteer_id、result（出席、缺席）</td><td>名冊內志工的出勤。<code>UNIQUE(date, slot, volunteer_id)</code>，重複紀錄無法寫入。</td></tr>
+<tr><td><code>attendance_unknown</code></td><td>id、date、slot、volunteer_id、result</td><td>名冊外志工的出勤（目前只有 V031），不參與停權與合計。</td></tr>
+<tr><td><code>suspension_lifts</code></td><td>id（自動遞增）、volunteer_id、reason（去除空白後不可為空）、lifted_by、lifted_at</td><td>解除停權紀錄，只新增，不修改也不刪除。</td></tr>
+<tr><td><code>paper_imports</code></td><td>id（自動遞增）、imported_at、imported_by、total、accepted、rejected、report_json</td><td>每次紙本匯入的摘要與完整報告（JSON）。</td></tr>
+<tr><td><code>data_issues</code></td><td>id（自動遞增）、source、ref、kind、detail、created_at</td><td>載入資料時發現的問題，例如重複出勤與未知志工。</td></tr>
+<tr><td><code>meta</code></td><td>key（主鍵）、value</td><td>記錄資料庫的初始化時間（鍵為 <code>seeded</code>）。</td></tr>
+</tbody>
+</table>
+<pre data-src="vsched/db.py" data-symbol="init_schema"></pre>
+<pre data-src="vsched/db.py" data-symbol="tx"></pre>
+
+<h2>4. 六項 US 對照表</h2>
+<p>每一列都由 <code>vsched/server.py</code> 的路由表（<code>ROUTES</code>）與原始碼確認。路由中的 <code>{id}</code> 與 <code>{vid}</code> 對應路由表內的具名群組 <code>(?P&lt;id&gt;[^/]+)</code> 與 <code>(?P&lt;vid&gt;[^/]+)</code>。「主要測試」欄列出測試檔與測試類別名稱。</p>
+<table>
+<thead><tr><th>US</th><th>功能</th><th>畫面</th><th>API 路由</th><th>主要程式碼</th><th>主要測試</th></tr></thead>
+<tbody>
+<tr>
+<td>US-1 班表與報名</td>
+<td>班別列表、報名、重複與時段衝突的拒絕、名額與候補、開始時間規則</td>
+<td>志工畫面（班別卡片）</td>
+<td>GET /api/shifts；POST /api/signups</td>
+<td><code>vsched/signups.py</code> sign_up、_is_ended；<code>vsched/server.py</code> _shifts、_create_signup；<code>static/app.js</code> shiftCard、signUp</td>
+<td><code>tests/test_signups.py</code> SignUpValidationTests、SignUpCapacityTests、StartDeadlineSignUpTests、EndedFlagTests；<code>tests/test_http_e2e.py</code> StartTimeHttpTests、ConcurrencyTests</td>
+</tr>
+<tr>
+<td>US-2 取消與候補</td>
+<td>取消、遞補、候補順位、取消後重新報名</td>
+<td>志工畫面（候補第N位）；隊長名單</td>
+<td>POST /api/signups/{id}/cancel；GET /api/my/signups；GET /api/captain/shifts/{id}/roster</td>
+<td><code>vsched/signups.py</code> cancel、fill_open_seats、_waitlist_rank；<code>vsched/server.py</code> _cancel_signup、_my_signups、_captain_roster；<code>static/app.js</code> cancelSignup、buildRoster</td>
+<td><code>tests/test_signups.py</code> CancelAndPromotionTests、FillOpenSeatsTests、StartDeadlineCancelTests；<code>tests/test_http_e2e.py</code> SignupFlowTests</td>
+</tr>
+<tr>
+<td>US-3 隊長總覽與匯出</td>
+<td>缺額狀態、只看人手不足、班別名單、三份 CSV</td>
+<td>隊長總覽、班別名單、匯出頁</td>
+<td>GET /api/captain/overview；GET /api/captain/export/(overview|signups|hours).csv</td>
+<td><code>vsched/reports.py</code> overview、_state、roster、to_csv、_cell；<code>vsched/server.py</code> _captain_overview、_export_csv；<code>static/app.js</code> buildOverview</td>
+<td><code>tests/test_reports.py</code> OverviewTests、ToCsvTests、HoursCsvRowsTests；<code>tests/test_http_e2e.py</code> ExportTests、PaperImportAndOverviewTests</td>
+</tr>
+<tr>
+<td>US-4 紙本報名匯入</td>
+<td>CSV 匯入與示範檔、逐列套用報名規則、依登記時間重新排序、被擠到候補名單、匯入歷史</td>
+<td>紙本匯入頁、匯入結果頁、匯入歷史</td>
+<td>POST /api/captain/import/paper；POST /api/captain/import/paper/sample；GET /api/captain/import/history</td>
+<td><code>vsched/importer.py</code> import_paper、_normalise；<code>vsched/signups.py</code> rebalance_shift；<code>static/app.js</code> buildImport、importResult；<code>static/ui.js</code> demotedSection</td>
+<td><code>tests/test_importer.py</code> PaperSampleImportTests、PaperCsvFormatTests、PaperOrderingTests、PaperAtomicityTests、PaperRebalanceImportTests；<code>tests/test_rebalance.py</code> RebalanceShiftTests；<code>tests/test_http_e2e.py</code> PaperReorderHttpTests</td>
+</tr>
+<tr>
+<td>US-5 出勤與停權</td>
+<td>缺席計數與停權判斷、解除停權（必填原因）、資料問題清單</td>
+<td>志工與停權頁、報名時的停權訊息、資料問題</td>
+<td>GET /api/captain/volunteers；POST /api/captain/suspensions/{vid}/lift；GET /api/captain/data-issues</td>
+<td><code>vsched/rules.py</code> absences、suspension_status、lift_suspension、suspension_message；<code>vsched/seed.py</code> seed_if_empty、ensure_unknown_attendance；<code>vsched/server.py</code> _lift_suspension、_data_issues</td>
+<td><code>tests/test_rules.py</code> SuspensionDerivationTests、LiftSuspensionTests、VolunteerStatusListTests；<code>tests/test_seed.py</code> SeedTests、UnknownAttendanceSeedTests；<code>tests/test_http_e2e.py</code> SuspensionTests</td>
+</tr>
+<tr>
+<td>US-6 服務時數報表</td>
+<td>時段時數、出席與缺席、未知志工、月份篩選、時數 CSV</td>
+<td>時數報表頁</td>
+<td>GET /api/captain/hours</td>
+<td><code>vsched/reports.py</code> parse_slot_hours、hours_report、hours_csv_rows；<code>vsched/server.py</code> _captain_hours；<code>static/app.js</code> buildHours</td>
+<td><code>tests/test_reports.py</code> SlotHoursTests、HoursReportTests、UnknownVolunteerHoursTests、HoursCsvRowsTests</td>
+</tr>
+</tbody>
+</table>
+
+<h2>5. 品質與測試證據</h2>
+<p>測試數由執行紀錄產生（<code>acceptance/facts.json</code>）。執行紀錄的 commit 為 <span data-fact="commit"></span>，產生時間為 <span data-fact="generated_at"></span>。完整測試套件共 <span data-fact="tests_total"></span> 項，指令為 <code>python -X utf8 -m unittest discover -s tests -t .</code>。</p>
+
+<h3>5.1 各測試模組</h3>
+<table>
+<thead><tr><th>測試檔</th><th>主要測試類別</th><th>測試數</th></tr></thead>
+<tbody>
+<tr><td><code>tests/test_seed.py</code></td><td>SeedTests、UnparseableSlotSeedTests、SchemaConstraintTests、TxTests、UnknownAttendanceSeedTests</td><td><span data-fact="tests_module:tests.test_seed"></span></td></tr>
+<tr><td><code>tests/test_rules.py</code></td><td>SuspensionDerivationTests、LiftSuspensionTests、VolunteerStatusListTests</td><td><span data-fact="tests_module:tests.test_rules"></span></td></tr>
+<tr><td><code>tests/test_signups.py</code></td><td>SignUpCapacityTests、SignUpValidationTests、CancelAndPromotionTests、ConcurrencyTests、FillOpenSeatsTests、SignUpClockTests、StartDeadlineSignUpTests、StartDeadlineCancelTests、StartDeadlineClockTests、EndedFlagTests</td><td><span data-fact="tests_module:tests.test_signups"></span></td></tr>
+<tr><td><code>tests/test_rebalance.py</code></td><td>RebalanceShiftTests</td><td><span data-fact="tests_module:tests.test_rebalance"></span></td></tr>
+<tr><td><code>tests/test_reports.py</code></td><td>SlotHoursTests、OverviewTests、HoursReportTests、UnknownVolunteerHoursTests、HoursCsvRowsTests、ToCsvTests</td><td><span data-fact="tests_module:tests.test_reports"></span></td></tr>
+<tr><td><code>tests/test_importer.py</code></td><td>PaperSampleImportTests、PaperCsvFormatTests、PaperOrderingTests、PaperAtomicityTests、PaperAfterLiftTests、PaperRebalanceImportTests</td><td><span data-fact="tests_module:tests.test_importer"></span></td></tr>
+<tr><td><code>tests/test_app.py</code></td><td>MainArgumentTests、ResetTests、ResetServerTests、ServerErrorTests、IsAddressInUseTests、ReconfigureStdioTests</td><td><span data-fact="tests_module:tests.test_app"></span></td></tr>
+<tr><td><code>tests/test_http_e2e.py</code></td><td>IdentityAndAuthTests、SignupFlowTests、SuspensionTests、PaperImportAndOverviewTests、ExportTests、PersistenceTests、LimitsAndStaticTests、StaticPathTests、HostHeaderTests、StartTimeHttpTests、ConcurrencyTests、PaperReorderHttpTests</td><td><span data-fact="tests_module:tests.test_http_e2e"></span></td></tr>
+<tr><td><code>tests/test_acceptance_builder.py</code></td><td>PythonSymbolTests、JavaScriptSymbolTests、PlaceholderTests、PathGuardTests、CliAndBuildTests、RepositoryDriftGuardTests</td><td><span data-fact="tests_module:tests.test_acceptance_builder"></span></td></tr>
+</tbody>
+</table>
+
+<h3>5.2 瀏覽器冒煙測試</h3>
+<p>冒煙測試以 Playwright 內建的無介面 Chromium 執行，覆蓋志工與隊長的主要操作（結果檔：<code>.tmp-verify/ui-smoke/report.txt</code>）。最後結果為 9 項通過、0 項失敗、1 項略過。</p>
+<table>
+<thead><tr><th>編號</th><th>檢查內容</th><th>結果</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>志工 V001 報名 S002 後顯示已報名，取消後狀態消失、報名鈕恢復</td><td>通過</td></tr>
+<tr><td>2</td><td>停權的志工 V011 報名時，警示區列出 2026-11-04 與 2026-11-06 兩個缺席日期</td><td>通過</td></tr>
+<tr><td>3</td><td>隊長總覽缺額列；示範匯入得 28 筆接受、4 筆拒絕；匯入後 19 班人手不足、5 班正常、2 班額滿；解除停權需填原因</td><td>通過</td></tr>
+<tr><td>4</td><td>無非本機請求、無主控台錯誤；375 px 與 1024 px 無頁面層級的水平捲軸</td><td>通過</td></tr>
+<tr><td>5</td><td>志工與隊長畫面共四張截圖（1024 px 與 375 px）</td><td>通過</td></tr>
+<tr><td>6a</td><td>S003 額滿時顯示「● 額滿」，報名鈕改為「排候補」</td><td>通過</td></tr>
+<tr><td>6b</td><td>時段衝突不可報的標籤</td><td>略過：示範資料沒有兩個同日同時段的班別</td></tr>
+<tr><td>7</td><td>已結束的 S001 沒有操作鈕；直接送出報名得 409 SHIFT_STARTED</td><td>通過</td></tr>
+<tr><td>8</td><td>時數報表列出未知志工 V031（出席 0、缺席 1）與提醒文字</td><td>通過</td></tr>
+<tr><td>9</td><td>V003 在匯入前已線上報名 S003，匯入後列入「被擠到候補的志工」，本人頁面顯示候補第1位</td><td>通過</td></tr>
+</tbody>
+</table>
+
+<h3>5.3 審查與安全審查紀錄</h3>
+<table>
+<thead><tr><th>規格資料夾與檔案</th><th>審查週期與結果</th><th>處理結果</th></tr></thead>
+<tbody>
+<tr>
+<td><code>2026-12-07-volunteer-scheduling</code> review.md（一般審查）</td>
+<td>Cycle 1 FAIL（5 個 Warning：seed 的時段規則、角色英文標籤、狀態標籤缺漏、<code>main</code> 文件字串、<code>app.py</code> 未測試）；Cycle 2 FAIL（1 個 Warning：標準輸出未守護）；Cycle 3 PASS。Fix Group 4（靜態路徑、Host 檢查、<code>--reset</code>）Cycle 1 FAIL、Cycle 2 PASS。任務 4.2 冒煙測試 Cycle 1 FAIL、Cycle 2 FAIL（報告檔早於腳本）、Cycle 3 PASS。</td>
+<td>Fix Group 1 至 4 修正上述項目，修正紀錄在 <code>decisions.md</code>。冒煙測試重新執行後產生最終報告。</td>
+</tr>
+<tr>
+<td><code>2026-12-07-volunteer-scheduling</code> security-review.md（安全審查）</td>
+<td>Cycle 1 FAIL（W1 靜態路由接受 UNC 路徑、W2 無 Host 檢查、W3 <code>--reset</code> 在綁定埠號前刪除資料庫）；Cycle 2 PASS；2026-12-08 的冒煙測試補充審查 Cycle 3 FAIL（README 有未固定版本的 <code>npx playwright</code> 指令），修正 README 後最終 PASS。</td>
+<td>W1 至 W3 修正並加上測試；Host 檢查與 <code>--reset</code> 備份的紀錄見 issues 與 README 第 8 節。</td>
+</tr>
+<tr>
+<td><code>2026-12-08-pm-feedback-round1</code> review.md</td>
+<td>Cycle 1 FAIL（4 項檢查因一個被阻擋的指令未執行）；Cycle 2 PASS。</td>
+<td>Cycle 2 通過時，那四項檢查由架構師在暫存資料庫重跑；審查者只依程式碼推導，未重跑。</td>
+</tr>
+<tr>
+<td><code>2026-12-08-pm-feedback-round1</code> security-review.md</td>
+<td>Cycle 1 PASS。</td>
+<td>建議項目 S1 至 S5 未修正，已寫入 <code>decisions.md</code>。</td>
+</tr>
+<tr>
+<td><code>2026-12-08-paper-import-reorder</code> review.md</td>
+<td>Cycle 1 FAIL（W1：匯入報告漏列被重排擠出的紙本列；W2：<code>rebalance_shift</code> 說明文字與程式不符）；Cycle 2 FAIL（W2 仍待修正）；Cycle 3 FAIL（W3：測試檔行數；決策紀錄中的一個數字錯誤）；Cycle 4（使用者授權的額外一輪）FAIL。</td>
+<td>W1 修正並新增測試，對應 issue <code>2026-12-08-demoted-list-dropped-paper-rows</code>（已解決）；W2 修正並重新驗證；W3 撤回。Cycle 4 的 FAIL 原因是決策紀錄中關於 <code>tests/test_signups.py</code> 多出一行的說明不正確，該句之後已更正。2026-12-08 使用者以方案 A 關閉程式碼審查，未再進行一輪；<strong><code>review.md</code> 最後判定仍為 FAIL，該檔未修改</strong>。</td>
+</tr>
+<tr>
+<td><code>2026-12-08-paper-import-reorder</code> security-review.md</td>
+<td>Cycle 1 PASS。</td>
+<td>建議項目 S1 至 S6 未修正，殘餘風險寫入 README 第 8 節。</td>
+</tr>
+</tbody>
+</table>
+
+<h3>5.4 問題紀錄（issues/）</h3>
+<table>
+<thead><tr><th>資料夾</th><th>主題</th><th>狀態</th></tr></thead>
+<tbody>
+<tr><td><code>2026-12-07-cortex-xdr-alert-during-server-verify</code></td><td>驗證時端點防護軟體發出警示</td><td>MITIGATED（觸發原因未確認，之後未再發生）</td></tr>
+<tr><td><code>2026-12-07-host-header-dns-rebinding</code></td><td>缺少 Host 標頭檢查，可被 DNS rebinding 利用</td><td>RESOLVED</td></tr>
+<tr><td><code>2026-12-07-reset-destroys-data-before-bind</code></td><td><code>--reset</code> 在綁定埠號前刪除資料庫</td><td>RESOLVED</td></tr>
+<tr><td><code>2026-12-07-review-c1-ui-labels-and-seed-slot-rule</code></td><td>審查第一輪的 seed 時段規則、介面標籤、狀態標籤與 <code>app.py</code> 測試</td><td>RESOLVED</td></tr>
+<tr><td><code>2026-12-07-signup-timestamp-race</code></td><td>報名時間在寫入鎖之前讀取</td><td>RESOLVED</td></tr>
+<tr><td><code>2026-12-07-static-path-unc-and-reserved-names</code></td><td>靜態路由接受 UNC 路徑與 Windows 裝置名稱</td><td>RESOLVED</td></tr>
+<tr><td><code>2026-12-08-demoted-list-dropped-paper-rows</code></td><td>匯入報告漏列被重排擠出的紙本列</td><td>RESOLVED</td></tr>
+</tbody>
+</table>
+
+<h2>6. PM 決策與待確認事項</h2>
+<h3>6.1 PM 於 2026-12-08 的回覆（pm回覆.txt）</h3>
+<table>
+<thead><tr><th>題號</th><th>PM 回答（摘要）</th><th>系統現況</th></tr></thead>
+<tbody>
+<tr><td>Q1 出勤來源</td><td>只讀 <code>attendance_nov.json</code>；只有出席與缺席，不分請假、遲到、早退。</td><td>未變。沒有簽到或補登畫面。</td></tr>
+<tr><td>Q2 停權規則</td><td>只看 11 月；停權後由隊長手動解除並填寫原因；重複缺席先去重，只計 1 次。</td><td>未變。V010 不停權，V011 停權。</td></tr>
+<tr><td>Q3 紙本與線上的優先順序</td><td>不分線上或紙本，登記時間早者優先佔名額。</td><td>已實作（PM-F1 選項 a，見 6.2）。</td></tr>
+<tr><td>Q5 通知</td><td>不做任何自動通知。</td><td>未變。</td></tr>
+<tr><td>Q6 報名與取消截止</td><td>班別開始前可報名與取消；開始後志工端不可操作，顯示「已結束」或沒有操作鈕。</td><td>已實作（規格 D1）。隊長代報與匯入不受限制（A1）。</td></tr>
+<tr><td>Q7 身分</td><td>不做真實登入系統。</td><td>未變。身分為下拉選單。</td></tr>
+<tr><td>Q9 服務時數</td><td>每班 3.5 小時，只計出席，同日同班同人只算一次；名冊外的志工編號另列，不丟棄。</td><td>已實作（名冊外志工另列於 D3）。</td></tr>
+<tr><td>Q14 匯出格式</td><td>CSV 統一為 UTF-8 含 BOM；隊長匯出含日期、班別、志工、狀態；志工匯出含編號、姓名、隊伍、次數、時數。</td><td>時數 CSV 的標題改為「編號, 姓名, 隊伍, 出席次數, 缺席次數, 服務時數」（D4）。</td></tr>
+<tr><td>Q16 停權資訊</td><td>志工平時看不到自己的停權狀態，報名時才會被拒絕並看到缺席日期；隊長要能看到停權名單以便解除。</td><td>未變。</td></tr>
+</tbody>
+</table>
+
+<h3>6.2 紙本匯入後的重新排序（PM-F1）</h3>
+<p>PM 在 2026-12-08 回覆 PM-F1 選擇選項 a：嚴格依登記時間排序。系統現在的規則如下：</p>
+<ul>
+<li>紙本匯入後，同一班的線上報名與紙本報名一起依登記時間排序（到秒為止，同秒時先寫入者在前）。</li>
+<li>前 N 位（N 為班別容量）為已確認，其餘為候補。已確認的線上報名可能因此被移到候補。</li>
+<li>系統不通知任何人。被移到候補的志工在下次開啟頁面時會看到新狀態，隊長的匯入結果頁會列出這些志工並提醒聯絡。</li>
+<li>已開始的班別不重新排序，並列在匯入結果的「已開始的班別未重新排序」。</li>
+</ul>
+<p>範例：S001 容量 3，線上報名 12-08 09:00 甲、09:05 乙、09:10 丙已確認；紙本 12-07 15:00 的丁在 12-09 匯入。結果是丁確認、丙候補第 1 位。</p>
+
+<h3>6.3 假設（尚待 PM 確認，預設做法生效中）</h3>
+<table>
+<thead><tr><th>編號</th><th>假設</th><th>目前做法</th></tr></thead>
+<tbody>
+<tr><td>A1</td><td>隊長代報、代取消與紙本匯入不受班別開始時間限制。</td><td>不限制。</td></tr>
+<tr><td>A2</td><td>隊長取消後的遞補（包括班別開始後與解除停權時）仍可遞補候補。</td><td>可遞補。</td></tr>
+<tr><td>A3</td><td>時數合計列只含名冊內志工，未知志工另列。</td><td>如此。</td></tr>
+<tr><td>A4</td><td>「次數」指出席次數，缺席次數為額外欄位。</td><td>如此。</td></tr>
+<tr><td>A5</td><td>「志工匯出」指每位志工的時數 CSV，只有隊長可下載。</td><td>只有隊長可下載。</td></tr>
+<tr><td>A6</td><td>同一志工同一班別同時有紙本與線上報名時，仍拒絕為 DUPLICATE_SIGNUP。</td><td>拒絕；線上報名與登記時間保留。</td></tr>
+<tr><td>A7</td><td>已開始的班別不重新排序。</td><td>不重新排序，列於結果頁。</td></tr>
+<tr><td>A8</td><td>停權志工既有的已確認名額保留並佔用名額；停權的候補者不會被遞補。</td><td>如此。</td></tr>
+<tr><td>A9</td><td>登記時間到秒相同時，先寫入的報名（匯入前已存在的線上報名）優先。</td><td>如此。</td></tr>
+<tr><td>A10</td><td>只有紙本匯入會重新排序，線上報名不會擠掉任何人。</td><td>如此。</td></tr>
+<tr><td>PM-F2</td><td>是否檢查不合理的登記時間（例如早於 2026-01-01 或晚於現在），以及一次擠出大量志工時是否要求隊長確認。</td><td>未決定。不檢查，也不要求確認。</td></tr>
+</tbody>
+</table>
+
+<h3>6.4 尚未回覆的題目</h3>
+<ul>
+<li>Q2 的子題：事先請假或臨時取消是否算缺席；解除後再缺席是否重新計算；已報名班別是否自動取消（目前只在總覽標示）。</li>
+<li>Q4 班表與名冊由誰維護，班別容量與最少人數是否可以改。</li>
+<li>Q6 的子題：開始前多久提醒隊長；臨時取消是否計入缺席。</li>
+<li>Q7、Q8：志工是否用自己的手機連線；是否加密碼；保存期限；在哪台電腦運行與誰負責備份。</li>
+<li>Q9、Q10、Q11、Q12、Q13：遲到與早退是否扣時數；人手不足的定義與崗位需求；每人報名上限；候補上限與是否需要本人確認；隊別用途。</li>
+<li>Q14、Q15、Q16 的子題：是否需要 xlsx 或 PDF；被拒絕的紙本列由誰通知；V031 是否加入名冊；停權訊息的用詞。</li>
+<li>Q17 至 Q22（上線後再談）：使用者體驗與試用、行動裝置使用、成功指標、試行與驗收、多語言、歷史資料。</li>
+</ul>
+
+<h2>7. 已知限制與安全說明</h2>
+<h3>7.1 安全說明</h3>
+<ul>
+<li><strong>身分不是驗證</strong>：「目前身分」下拉選單只是切換，沒有任何人會被驗證。能連到埠號的人可以選擇隊長並執行所有隊長操作。</li>
+<li><strong>只接受本機連線</strong>：預設位址為 127.0.0.1。改為 0.0.0.0 或其他非本機位址後，同一網路的每台裝置都取得隊長權限，且沒有密碼。不要用於醫院、共用或訪客網路。</li>
+<li><strong>Host 檢查</strong>：伺服器只接受 localhost 與 IP 位址作為 Host，其他名稱回傳 403 BAD_HOST，用來防止 DNS rebinding。</li>
+<li><strong>名冊公開</strong>：<code>/api/identities</code> 不需要任何標頭，就會回傳整份名冊（姓名與隊別）。</li>
+<li><strong>個人資料</strong>：<code>var/</code> 與 <code>*.bak-*</code> 備份已列入 <code>.gitignore</code>。<code>data/</code> 內的志工資料為虛構，但該資料夾不在忽略清單中，會被 git 追蹤。使用真實名冊前，必須替換 <code>data/</code> 內的檔案，且不可提交到 git。</li>
+<li><strong>重設資料</strong>：<code>--reset</code> 將資料庫及其 <code>-wal</code>、<code>-shm</code> 改名為 <code>.bak-&lt;時間戳記&gt;</code> 備份，不刪除任何檔案。備份含個人資料，需要自行保管或刪除。</li>
+<li><strong>輸入限制</strong>：請求內容上限 1 MB；每次匯入上限 5,000 列。</li>
+<li><strong>沒有 socket timeout</strong>：慢速或閒置的連線會持續佔用執行緒，因此只適合單機使用。</li>
+<li><strong>端點防護事件</strong>：2026-12-07 驗證時，端點防護軟體發出一次警示，之後改為只使用前景程序。詳見 5.4 節的 issues 紀錄。</li>
+</ul>
+<p>以下兩段程式碼分別是 Host 檢查與埠號先綁定的實作，對應上面的第三點與 <code>--reset</code> 的說明。</p>
+<pre data-src="vsched/server.py" data-symbol="_host_is_local"></pre>
+<pre data-src="vsched/server.py" data-symbol="make_server"></pre>
+
+<h3>7.2 報名截止與紙本匯入的限制</h3>
+<ul>
+<li>截止規則的可信度與身分標頭相同。伺服器只看 <code>X-Role</code> 標頭，能連到埠號的人可以送出 <code>captain</code> 繞過開始時間限制。</li>
+<li>隊長代報與代取消、紙本匯入與各種遞補刻意不受開始時間限制（A1、A2）。</li>
+<li>截止時間以伺服器本機時鐘為準，沒有時間伺服器，也沒有處理日光節約時間。</li>
+<li>時段字串無法解析出開始時間時，班別視為未結束，報名與取消不會被截止規則擋下。</li>
+<li>隊長的紙本匯入會依登記時間重新排序。系統只檢查格式，不檢查年份是否合理。錯誤的年份會改變班別的順序，一次匯入可能擠掉多位志工。</li>
+<li>被擠到候補的名單只在匯入結果頁與資料庫（<code>paper_imports.report_json</code>）中。沒有 API 可以之後取回完整名單。</li>
+<li>匯入歷史列表會讀取每一筆已存的完整報告，匯入次數多時會變慢。</li>
+<li><code>lifted_by</code> 固定為 <code>captain</code>，系統無法分辨是哪一位隊長解除停權。</li>
+</ul>
+
+<h3>7.3 未驗證項目</h3>
+<ul>
+<li>6b 時段衝突不可報的標籤：示範資料沒有同日同時段的班別，瀏覽器中未檢查。</li>
+<li>Excel 開啟匯出的 CSV：未實測。CSV 有 BOM，但中文顯示未用 Excel 確認。</li>
+<li>其他裝置與真實區域網路：只測試本機連線。</li>
+<li>列印與螢幕閱讀器：產品頁面的列印樣式與螢幕閱讀器都未驗證。</li>
+<li>Windows 真實檔案系統上，靜態路徑結尾為點號的行為未驗證。</li>
+<li><code>--reset</code> 與另一個伺服器同時執行的行為未驗證。</li>
+<li>真實網路上的 Host 檢查：目前只有程序內測試。</li>
+<li>安全審查的建議項目尚未修正：沒有 socket timeout；靜態路徑結尾為點號會被接受；若 <code>-wal</code> 或 <code>-shm</code> 是資料夾，<code>--reset</code> 會改名而不是拒絕；備份不會自動清理；資料檔權限沿用上層資料夾的設定。</li>
+</ul>
+
+<h2>8. 如何執行與重新產出本文件</h2>
+<h3>8.1 前置條件</h3>
+<table>
+<thead><tr><th>項目</th><th>需要</th><th>用於</th></tr></thead>
+<tbody>
+<tr><td>Python</td><td>3.11 以上（本專案在 3.14.6 上測試過）</td><td>執行系統、單元測試、產生截圖與 PDF 的 Python 程式</td></tr>
+<tr><td>Node.js 與 Playwright 1.64.1</td><td>安裝在 git 忽略的 <code>.tmp-verify/</code>，不是產品的相依套件。安裝指令：<code>npm install --prefix .tmp-verify --save-exact --no-audit --no-fund --ignore-scripts playwright@1.64.1</code></td><td>冒煙測試、截圖擷取與 PDF 列印</td></tr>
+<tr><td>Playwright 內建 Chromium</td><td>revision 1248（<code>chromium-1248</code> 與 <code>chromium_headless_shell-1248</code>）。只使用 Playwright 內建的瀏覽器，不使用系統安裝的 Chrome 或 Edge。</td><td>同上</td></tr>
+</tbody>
+</table>
+<p>所有指令都在專案根目錄以前景執行。不要在背景啟動 <code>app.py</code> 或任何伺服器。</p>
+
+<h3>8.2 指令</h3>
+<pre>python app.py                                           # 啟動系統（預設只接受本機連線，埠號 8000）
+python app.py --help                                    # 列出參數
+python -X utf8 -m unittest discover -s tests -t .       # 執行單元與 HTTP 測試
+python -X utf8 tests/ui_smoke/run_ui_smoke.py           # 瀏覽器冒煙測試（需要 Node 與 Playwright）
+python -X utf8 tools/acceptance/run_capture.py          # 重新擷取截圖、manifest.json 與 facts.json（需要 Node 與 Playwright）
+python -X utf8 tools/acceptance/build_pdfs.py --check   # 只檢查內容片段，不寫入檔案
+python -X utf8 tools/acceptance/build_pdfs.py           # 由 content 與 shots 產生 acceptance/html/
+node tools/acceptance/print.mjs acceptance/html acceptance   # 列印 7 份 PDF 與預覽 PNG</pre>
+<p>重新產出的順序是：先擷取截圖與 facts，再產生 HTML，最後列印 PDF。若只修改了文字，只需要執行建置與列印兩步。<code>run_capture.py</code> 會寫入 <code>acceptance/shots/</code> 與 <code>acceptance/facts.json</code>，會覆蓋既有檔案。</p>
+
+<h2>9. 交付檔案清單</h2>
+<table>
+<thead><tr><th>檔案</th><th>內容</th></tr></thead>
+<tbody>
+<tr><td><code>acceptance/00-整體說明.pdf</code></td><td>本文件。</td></tr>
+<tr><td><code>acceptance/US-1-班表與報名.pdf</code></td><td>US-1 的使用者故事、操作畫面、運作說明、程式碼與測試證據。</td></tr>
+<tr><td><code>acceptance/US-2-取消與候補.pdf</code></td><td>US-2，格式同上。</td></tr>
+<tr><td><code>acceptance/US-3-隊長總覽與匯出.pdf</code></td><td>US-3，格式同上。</td></tr>
+<tr><td><code>acceptance/US-4-紙本報名匯入.pdf</code></td><td>US-4，格式同上，含 2026-12-08 的重新排序規則。</td></tr>
+<tr><td><code>acceptance/US-5-出勤與停權.pdf</code></td><td>US-5，格式同上。</td></tr>
+<tr><td><code>acceptance/US-6-服務時數報表.pdf</code></td><td>US-6，格式同上。</td></tr>
+<tr><td><code>acceptance/content/</code></td><td>七份 HTML 內容片段（<code>00-overview.html</code>、<code>us-1.html</code> 至 <code>us-6.html</code>），只有文字與佔位符號。</td></tr>
+<tr><td><code>acceptance/shots/</code></td><td>截圖 PNG、<code>manifest.json</code>（截圖名稱與說明），以及三個 CSV 文字擷取檔（<code>us3-overview.csv.txt</code>、<code>us3-signups.csv.txt</code>、<code>us6-hours.csv.txt</code>）。</td></tr>
+<tr><td><code>acceptance/facts.json</code></td><td>執行紀錄：commit、產生時間與各模組測試數。</td></tr>
+</tbody>
+</table>

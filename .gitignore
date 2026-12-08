@@ -11,3 +11,7 @@ __pycache__/
 # agent system: large or machine-local
 .kiro/archive/
 .kiro/logs/
+
+# acceptance pack: generated HTML and preview PNGs (PDFs and content are committed)
+acceptance/html/
+acceptance/preview/

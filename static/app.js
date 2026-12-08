@@ -594,20 +594,21 @@ async function buildHours() {
     h('div', { class: 'field' }, h('label', { for: 'hours-month' }, '月份（留空為全部）'), monthInput),
     h('button', { type: 'submit', class: 'btn primary' }, '查詢'));
   const rows = (r.rows || []).map((x) => tr(x.volunteer_id, x.name, x.team, x.attended, x.absent, x.hours));
-  const foot = h('tfoot', null, h('tr', null,
-    h('th', { scope: 'row', colspan: 3 }, '合計'),
-    h('td', null, t.attended ?? 0),
-    h('td', null, t.absent ?? 0),
-    h('td', null, t.hours ?? 0)));
-  // Unknown volunteers sit in the same table after the totals, with a note row first.
+  // 合計, the note and the unknown rows share one tbody after the roster. A tfoot would render
+  // last in browsers, which put the unknown rows above 合計 on screen.
   const unknown = (r.unknown || []).map((x) => tr(x.volunteer_id, x.name, x.team, x.attended, x.absent, x.hours));
-  const extra = unknown.length ? h('tbody', { class: 'unknown-rows' },
-    h('tr', null, h('td', { colspan: 6, class: 'note-row' }, '以下志工編號不在名冊中，請確認')),
-    unknown) : null;
+  const summary = h('tbody', { class: unknown.length ? 'summary-rows unknown-rows' : 'summary-rows' },
+    h('tr', { class: 'total-row' },
+      h('th', { scope: 'row', colspan: 3 }, '合計'),
+      h('td', null, t.attended ?? 0),
+      h('td', null, t.absent ?? 0),
+      h('td', null, t.hours ?? 0)),
+    unknown.length ? h('tr', null, h('td', { colspan: 6, class: 'note-row' }, '以下志工編號不在名冊中，請確認')) : null,
+    unknown);
   return h('section', { class: 'block', 'aria-labelledby': 'h-hours' },
     h('h3', { id: 'h-hours' }, '時數報表'),
     form,
-    table('時數報表', ['志工編號', '姓名', '隊別', '出席次數', '缺席次數', '服務時數'], rows, foot, extra));
+    table('時數報表', ['志工編號', '姓名', '隊別', '出席次數', '缺席次數', '服務時數'], rows, null, summary));
 }
 
 // ---------- Captain: export ----------
