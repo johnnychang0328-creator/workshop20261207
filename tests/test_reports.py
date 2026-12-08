@@ -168,10 +168,15 @@ class OverviewTests(_ReportTestCase):
 
         flagged = _reports().overview(self.conn)["suspended_signups"]
 
-        self.assertEqual(
-            [item for item in flagged if item["signup_id"] == signup_id],
-            [{"signup_id": signup_id, "volunteer_id": "V011", "shift_id": "S001", "status": "confirmed"}],
-        )
+        matches = [item for item in flagged if item["signup_id"] == signup_id]
+        self.assertEqual(len(matches), 1)
+        item = matches[0]
+        self.assertEqual(item["signup_id"], signup_id)
+        self.assertEqual(item["volunteer_id"], "V011")
+        self.assertEqual(item["shift_id"], "S001")
+        self.assertEqual(item["status"], "confirmed")
+        name = self.conn.execute("SELECT name FROM volunteers WHERE id = 'V011'").fetchone()["name"]
+        self.assertEqual(item["name"], name)
 
     def test_cancelled_signup_of_suspended_volunteer_is_not_flagged(self):
         signup_id = _insert_signup(self.conn, "V011", "S001", status="cancelled")

@@ -7,7 +7,7 @@ import sqlite3
 from pathlib import Path
 from typing import Union
 
-from vsched import db
+from vsched import db, reports
 
 VALID_RESULTS = ("出席", "缺席")
 
@@ -23,7 +23,8 @@ def seed_if_empty(conn: sqlite3.Connection, data_dir: Union[str, Path]) -> dict:
     Returns `{"seeded": False}` if the `meta` table already has a `seeded` row. Otherwise
     inserts everything in one transaction and returns the row counts. Attendance records
     that are invalid (bad result, unknown volunteer, or repeated date/slot/volunteer) are
-    skipped and written to `data_issues`.
+    skipped and written to `data_issues`. Shifts whose slot cannot be parsed into a time
+    range are also skipped and recorded as `unparseable_slot` issues.
     """
     data_dir = Path(data_dir)
     with db.tx(conn):
@@ -35,19 +36,29 @@ def seed_if_empty(conn: sqlite3.Connection, data_dir: Union[str, Path]) -> dict:
         shifts = _load(data_dir / "shifts.json")
         attendance = _load(data_dir / "attendance_nov.json")
 
+        roster = {v["id"] for v in volunteers}
+        kept_by_key: dict[tuple[str, str, str], str] = {}
+        now = db.now_str()
+        issues: list[tuple] = []
+
+        kept_shifts = []
+        for s in shifts:
+            try:
+                reports.parse_slot_hours(s["slot"])
+            except ValueError:
+                issues.append(("shifts", s["id"], "unparseable_slot",
+                               f"slot {s['slot']} could not be parsed as a time range", now))
+                continue
+            kept_shifts.append(s)
+
         conn.executemany(
             "INSERT INTO volunteers(id, name, team) VALUES (?, ?, ?)",
             [(v["id"], v["name"], v["team"]) for v in volunteers],
         )
         conn.executemany(
             "INSERT INTO shifts(id, date, slot, post, capacity, min_people) VALUES (?, ?, ?, ?, ?, ?)",
-            [(s["id"], s["date"], s["slot"], s["post"], s["capacity"], s["min_people"]) for s in shifts],
+            [(s["id"], s["date"], s["slot"], s["post"], s["capacity"], s["min_people"]) for s in kept_shifts],
         )
-
-        roster = {v["id"] for v in volunteers}
-        kept_by_key: dict[tuple[str, str, str], str] = {}
-        now = db.now_str()
-        issues: list[tuple] = []
 
         for rec in attendance:
             rid = rec["id"]

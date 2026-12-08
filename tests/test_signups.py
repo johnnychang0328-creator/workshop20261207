@@ -3,6 +3,7 @@
 import itertools
 import threading
 import unittest
+from unittest import mock
 
 from tests.helpers import SLOT_AM, SLOT_PM, add_shift, db_path, make_db
 from vsched import db
@@ -303,6 +304,163 @@ class ConcurrencyTests(_SignupTestCase):
         }
         self.assertEqual(counts.get("confirmed"), 3)
         self.assertEqual(counts.get("waitlist"), 17)
+
+
+class FillOpenSeatsTests(unittest.TestCase):
+    """Each test gets its own database through setUp."""
+
+    def setUp(self):
+        self.conn = make_db()
+        self.addCleanup(self.conn.close)
+
+    def _insert_waitlist(self, volunteer_id, shift_id, created_at):
+        """Insert a waitlist row directly so a seat can be open while the row is still waiting."""
+        self.conn.execute(
+            "INSERT INTO signups (volunteer_id, shift_id, status, source, created_at) "
+            "VALUES (?, ?, 'waitlist', 'web', ?)",
+            (volunteer_id, shift_id, created_at),
+        )
+
+    def _status(self, volunteer_id, shift_id):
+        return self.conn.execute(
+            "SELECT status FROM signups WHERE volunteer_id = ? AND shift_id = ? AND status != 'cancelled'",
+            (volunteer_id, shift_id),
+        ).fetchone()["status"]
+
+    def _signup_dump(self):
+        return [dict(row) for row in self.conn.execute("SELECT * FROM signups ORDER BY id").fetchall()]
+
+    def test_lifted_suspended_waitlister_is_promoted_by_fill_after_lift(self):
+        add_shift(self.conn, "S910", SHIFT_DATE, SLOT_AM, "測試崗位", 1)
+        signups = _signups()
+        confirmed = signups.sign_up(self.conn, "V001", "S910", source="web", created_at="2026-12-01 10:00:00")
+        self._insert_waitlist("V011", "S910", "2026-12-01 09:00:00")
+
+        outcome = signups.cancel(self.conn, confirmed["id"], actor_role="volunteer", actor_id="V001")
+
+        self.assertIsNone(outcome["promoted"])
+        self.assertEqual(self._status("V011", "S910"), "waitlist")
+
+        _rules().lift_suspension(self.conn, "V011", "測試解除", "captain")
+        promoted = signups.fill_open_seats_for_volunteer(self.conn, "V011")
+
+        self.assertEqual(len(promoted), 1)
+        self.assertEqual(promoted[0]["volunteer_id"], "V011")
+        self.assertEqual(promoted[0]["status"], "confirmed")
+        row = self.conn.execute(
+            "SELECT status, promoted_at FROM signups WHERE volunteer_id = 'V011' AND shift_id = 'S910'"
+        ).fetchone()
+        self.assertEqual(row["status"], "confirmed")
+        self.assertIsNotNone(row["promoted_at"])
+
+    def test_two_open_seats_promote_in_created_at_order_and_stop_at_capacity(self):
+        add_shift(self.conn, "S911", SHIFT_DATE, SLOT_AM, "測試崗位", 2)
+        signups = _signups()
+        first = signups.sign_up(self.conn, "V001", "S911", source="web", created_at="2026-12-01 10:00:00")
+        second = signups.sign_up(self.conn, "V002", "S911", source="web", created_at="2026-12-01 10:01:00")
+        signups.cancel(self.conn, first["id"], actor_role="volunteer", actor_id="V001")
+        signups.cancel(self.conn, second["id"], actor_role="volunteer", actor_id="V002")
+        # Insert the latest created_at first so that id order and created_at order disagree.
+        self._insert_waitlist("V013", "S911", "2026-12-01 11:00:00")
+        self._insert_waitlist("V012", "S911", "2026-12-01 10:00:00")
+        self._insert_waitlist("V011", "S911", "2026-12-01 09:00:00")
+        _rules().lift_suspension(self.conn, "V011", "測試解除", "captain")
+
+        promoted = signups.fill_open_seats(self.conn, "S911")
+
+        self.assertEqual([item["volunteer_id"] for item in promoted], ["V011", "V012"])
+        self.assertEqual(self._status("V011", "S911"), "confirmed")
+        self.assertEqual(self._status("V012", "S911"), "confirmed")
+        self.assertEqual(self._status("V013", "S911"), "waitlist")
+        confirmed_count = self.conn.execute(
+            "SELECT COUNT(*) FROM signups WHERE shift_id = 'S911' AND status = 'confirmed'"
+        ).fetchone()[0]
+        self.assertEqual(confirmed_count, 2)
+
+    def test_no_open_seat_returns_empty_and_leaves_signups_unchanged(self):
+        add_shift(self.conn, "S912", SHIFT_DATE, SLOT_AM, "測試崗位", 1)
+        signups = _signups()
+        signups.sign_up(self.conn, "V001", "S912", source="web", created_at="2026-12-01 10:00:00")
+        signups.sign_up(self.conn, "V003", "S912", source="web", created_at="2026-12-01 10:01:00")
+        before = self._signup_dump()
+
+        promoted = signups.fill_open_seats(self.conn, "S912")
+
+        self.assertEqual(promoted, [])
+        self.assertEqual(self._signup_dump(), before)
+
+    def test_nobody_waitlisted_returns_empty_and_leaves_signups_unchanged(self):
+        add_shift(self.conn, "S913", SHIFT_DATE, SLOT_AM, "測試崗位", 2)
+        signups = _signups()
+        signups.sign_up(self.conn, "V001", "S913", source="web", created_at="2026-12-01 10:00:00")
+        before = self._signup_dump()
+
+        promoted = signups.fill_open_seats(self.conn, "S913")
+
+        self.assertEqual(promoted, [])
+        self.assertEqual(self._signup_dump(), before)
+
+    def test_volunteer_waitlisted_on_two_shifts_is_promoted_on_both(self):
+        add_shift(self.conn, "S920", SHIFT_DATE, SLOT_AM, "測試崗位", 1)
+        add_shift(self.conn, "S921", SHIFT_DATE, SLOT_PM, "測試崗位", 1)
+        signups = _signups()
+        am_holder = signups.sign_up(self.conn, "V001", "S920", source="web", created_at="2026-12-01 10:00:00")
+        pm_holder = signups.sign_up(self.conn, "V002", "S921", source="web", created_at="2026-12-01 10:01:00")
+        signups.cancel(self.conn, am_holder["id"], actor_role="volunteer", actor_id="V001")
+        signups.cancel(self.conn, pm_holder["id"], actor_role="volunteer", actor_id="V002")
+        self._insert_waitlist("V021", "S921", "2026-12-01 10:00:00")
+        self._insert_waitlist("V021", "S920", "2026-12-01 10:01:00")
+
+        promoted = signups.fill_open_seats_for_volunteer(self.conn, "V021")
+
+        self.assertEqual([item["shift_id"] for item in promoted], ["S920", "S921"])
+        self.assertEqual(self._status("V021", "S920"), "confirmed")
+        self.assertEqual(self._status("V021", "S921"), "confirmed")
+
+    def test_unknown_shift_raises_unknown_shift(self):
+        with self.assertRaises(RuleError) as cm:
+            _signups().fill_open_seats(self.conn, "S999")
+
+        self.assertEqual(cm.exception.code, "UNKNOWN_SHIFT")
+        self.assertEqual(cm.exception.status, 404)
+
+
+class SignUpClockTests(unittest.TestCase):
+    """Regression for F1.1: sign_up must read the clock inside the write transaction, not before it."""
+
+    def setUp(self):
+        self.conn = make_db()
+        self.addCleanup(self.conn.close)
+
+    def test_clock_is_read_while_the_write_transaction_is_open(self):
+        add_shift(self.conn, "S930", SHIFT_DATE, SLOT_AM, "測試崗位", 1)
+        observed_in_transaction = []
+
+        def fake_now():
+            observed_in_transaction.append(self.conn.in_transaction)
+            return "2026-12-01 12:00:01"
+
+        with mock.patch.object(db, "now_str", side_effect=fake_now):
+            _signups().sign_up(self.conn, "V001", "S930", source="web")
+
+        self.assertEqual(observed_in_transaction, [True])
+
+    def test_sequential_sign_ups_on_full_shift_rank_in_clock_order(self):
+        add_shift(self.conn, "S931", SHIFT_DATE, SLOT_AM, "測試崗位", 1)
+        clock = iter(["2026-12-01 12:00:01", "2026-12-01 12:00:02", "2026-12-01 12:00:03"])
+        signups = _signups()
+
+        with mock.patch.object(db, "now_str", side_effect=lambda: next(clock)):
+            confirmed = signups.sign_up(self.conn, "V001", "S931", source="web")
+            first_waiter = signups.sign_up(self.conn, "V002", "S931", source="web")
+            second_waiter = signups.sign_up(self.conn, "V003", "S931", source="web")
+
+        self.assertEqual(confirmed["status"], "confirmed")
+        self.assertEqual(confirmed["created_at"], "2026-12-01 12:00:01")
+        self.assertEqual(first_waiter["status"], "waitlist")
+        self.assertEqual(first_waiter["position"], 1)
+        self.assertEqual(second_waiter["status"], "waitlist")
+        self.assertEqual(second_waiter["position"], 2)
 
 
 if __name__ == "__main__":

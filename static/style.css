@@ -19,6 +19,8 @@
   --error-text: #7f1d1d;
   --notice-bg: #e6f4ea;
   --notice-text: #14532d;
+  --full-bg: #e5e7eb;
+  --full-text: #1f2937;
   --focus: #0b3d91;
   --focus-on-dark: #ffd166;
   --font: "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", system-ui, sans-serif;
@@ -125,6 +127,10 @@ h4 { font-size: 1.05rem; margin: 0.75rem 0 0.25rem; }
 .chip-ok { background: var(--ok-bg); color: var(--ok-text); }
 .chip-wait { background: var(--wait-bg); color: var(--wait-text); }
 .chip-warn { background: var(--warn-bg); color: var(--warn-text); }
+.chip-full { background: var(--full-bg); color: var(--full-text); }
+.chip-clash { background: var(--error-bg); color: var(--error-text); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.conflict-note { color: var(--error-text); font-weight: 700; }
 
 .plain-list { margin: 0; padding: 0; list-style: none; }
 .plain-list li { padding: 8px 0; border-bottom: 1px solid var(--line); }
@@ -161,6 +167,7 @@ h4 { font-size: 1.05rem; margin: 0.75rem 0 0.25rem; }
 .btn.primary { color: #ffffff; background: var(--primary); border-color: var(--primary); }
 .btn.danger { color: #ffffff; background: var(--danger); border-color: var(--danger); }
 .btn:disabled { opacity: 0.6; cursor: wait; }
+.card .btn:disabled { cursor: not-allowed; }
 .btn-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
 
 .table-wrap {
@@ -179,6 +186,12 @@ th, td {
   overflow-wrap: anywhere;
 }
 th { background: #eef2f7; font-weight: 700; }
+/* Shared by every table() in app.js. break-word (not anywhere) keeps columns at their
+   natural width, so narrow screens scroll inside .table-wrap instead of compressing. */
+.table-wrap table { min-width: 42rem; }
+.table-wrap th, .table-wrap td { overflow-wrap: break-word; }
+.table-wrap th { white-space: nowrap; }
+.table-wrap td:nth-child(-n+2) { white-space: nowrap; }
 td .btn { margin: 2px 0; }
 .row-short td { background: var(--short-bg); }
 .row-short td:first-child { box-shadow: inset 6px 0 0 var(--short-mark); }

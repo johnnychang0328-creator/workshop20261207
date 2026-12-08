@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import json
+import shutil
 import sqlite3
+import tempfile
 import unittest
+from pathlib import Path
 
 from tests import helpers
 from vsched import db, seed
@@ -86,6 +90,62 @@ class SeedTests(unittest.TestCase):
             "SELECT COUNT(*) FROM shifts WHERE slot = ?", (helpers.SLOT_AM,)
         ).fetchone()[0]
         self.assertEqual(n, 14)
+
+
+class UnparseableSlotSeedTests(unittest.TestCase):
+    """A shift whose slot cannot be parsed is skipped and recorded, not inserted."""
+
+    BAD_SLOT = "晚上 7點"
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.data_dir = Path(tmp.name) / "data"
+        shutil.copytree(helpers.DATA_DIR, self.data_dir)
+
+        shifts_path = self.data_dir / "shifts.json"
+        with shifts_path.open(encoding="utf-8") as fh:
+            shifts = json.load(fh)
+        self.bad_id = shifts[0]["id"]
+        shifts[0]["slot"] = self.BAD_SLOT
+        with shifts_path.open("w", encoding="utf-8") as fh:
+            json.dump(shifts, fh, ensure_ascii=False, indent=2)
+
+        self.conn = helpers.make_db(seed_data=False)
+        self.addCleanup(self.conn.close)
+        self.result = seed.seed_if_empty(self.conn, self.data_dir)
+
+    def count(self, table: str) -> int:
+        return self.conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+
+    def test_bad_shift_is_not_inserted(self) -> None:
+        self.assertEqual(self.count("shifts"), 25)
+        n = self.conn.execute("SELECT COUNT(*) FROM shifts WHERE id = ?", (self.bad_id,)).fetchone()[0]
+        self.assertEqual(n, 0)
+
+    def test_unparseable_slot_recorded_in_data_issues(self) -> None:
+        self.assertEqual(self.count("data_issues"), 5)
+        rows = self.conn.execute(
+            "SELECT source, ref, kind, detail, created_at FROM data_issues WHERE kind = 'unparseable_slot'"
+        ).fetchall()
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["source"], "shifts")
+        self.assertEqual(row["ref"], self.bad_id)
+        self.assertIn(self.BAD_SLOT, row["detail"])
+        self.assertTrue(row["created_at"])
+
+    def test_result_counts_reflect_skipped_shift(self) -> None:
+        self.assertEqual(self.result["shifts"], 25)
+        self.assertEqual(self.result["data_issues"], 5)
+        self.assertEqual(self.result["attendance"], 104)
+        self.assertEqual(self.result["volunteers"], 30)
+
+    def test_second_seed_is_noop(self) -> None:
+        again = seed.seed_if_empty(self.conn, self.data_dir)
+        self.assertEqual(again, {"seeded": False})
+        self.assertEqual(self.count("shifts"), 25)
+        self.assertEqual(self.count("data_issues"), 5)
 
 
 class SchemaConstraintTests(unittest.TestCase):

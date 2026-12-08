@@ -10,7 +10,7 @@ const TABS = [
   ['export', '匯出'],
 ];
 const STATUS_TEXT = { confirmed: '已確認', waitlist: '候補' };
-const SOURCE_TEXT = { online: '線上', paper: '紙本' };
+const SOURCE_TEXT = { web: '線上', captain: '隊長代報', paper: '紙本匯入' };
 const EXPORTS = [
   ['下載總覽', '/api/captain/export/overview.csv', 'overview.csv'],
   ['下載報名名單', '/api/captain/export/signups.csv', 'signups.csv'],
@@ -276,14 +276,14 @@ async function buildVolunteerView() {
   return [
     h('section', { class: 'block', 'aria-labelledby': 'h-shifts' },
       h('h2', { id: 'h-shifts' }, '可報名班別'),
-      groupByDate(shiftData.shifts || [])),
+      groupByDate(shiftData.shifts || [], mineData.signups || [])),
     h('section', { class: 'block', 'aria-labelledby': 'h-mine' },
       h('h2', { id: 'h-mine' }, '我的報名'),
       mineList(mineData.signups || [])),
   ];
 }
 
-function groupByDate(items) {
+function groupByDate(items, mine) {
   const groups = new Map();
   for (const item of items) {
     if (!groups.has(item.date)) groups.set(item.date, []);
@@ -293,29 +293,34 @@ function groupByDate(items) {
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([date, list]) => h('div', { class: 'date-group' },
       h('h3', null, `${date}（${weekday(date)}）`),
-      h('div', { class: 'cards' }, list.map(shiftCard))));
+      h('div', { class: 'cards' }, list.map((s) => shiftCard(s, mine)))));
 }
 
-function shiftCard(s) {
+// The volunteer's active signup for another shift on the same date and slot, if any.
+function conflictFor(shift, mine) {
+  return mine.find((x) => x.shift.id !== shift.id && x.shift.date === shift.date && x.shift.slot === shift.slot);
+}
+
+function shiftCard(s, mine) {
   const my = s.my;
-  const full = s.open_seats <= 0;
+  const full = s.confirmed >= s.capacity;
+  const clash = my ? undefined : conflictFor(s, mine);
+  const reason = clash && `同一時段已報名「${clash.shift.post}」，請先取消該班別`;
   const action = my
-    ? h('button', {
-      type: 'button',
-      class: 'btn danger',
-      onclick: () => run(() => cancelSignup(my.signup_id)),
-    }, my.status === 'confirmed' ? '取消' : '取消候補')
-    : h('button', {
-      type: 'button',
-      class: 'btn primary',
-      onclick: () => run(() => signUp(s.id)),
-    }, full ? '排候補' : '報名');
+    ? h('button', { type: 'button', class: 'btn danger', onclick: () => run(() => cancelSignup(my.signup_id)) },
+      my.status === 'confirmed' ? '取消' : '取消候補')
+    : h('button', { type: 'button', class: 'btn primary', disabled: Boolean(clash), title: reason,
+      onclick: () => run(() => signUp(s.id)) }, full ? '排候補' : '報名');
   return h('article', { class: 'card' },
     h('h4', null, `${s.slot}　${s.post}`),
     h('p', null, `已報 ${s.confirmed}/${s.capacity}`),
     h('p', null, full ? '已額滿，可排候補' : `剩餘 ${s.open_seats} 席`),
     h('p', { class: 'muted' }, `候補 ${s.waitlist} 人`),
-    my ? h('div', null, statusChip(my.status, my.position)) : null,
+    h('div', { class: 'chips' },
+      my && statusChip(my.status, my.position),
+      !my && full && h('span', { class: 'chip chip-full' }, '● 額滿'),
+      clash && h('span', { class: 'chip chip-clash' }, '✖ 時段衝突不可報')),
+    clash ? h('p', { class: 'conflict-note' }, reason) : null,
     action);
 }
 
@@ -388,7 +393,7 @@ async function buildOverview() {
         h('li', null, `✔ 正常 ${summary.ok ?? 0} 班`),
         h('li', null, `● 額滿 ${summary.full ?? 0} 班`)),
       h('label', { class: 'check' }, onlyShort, ' 只看人手不足'),
-      table('班別總覽', ['日期', '班別', '崗位', '已確認/容量', '候補', '狀態', '操作'], rows)),
+      table('班別明細', ['日期', '班別', '崗位', '已確認/容量', '候補', '狀態', '操作'], rows)),
     state.rosterShiftId ? await buildRoster(state.rosterShiftId) : null,
     h('section', { class: 'block', 'aria-labelledby': 'h-suspended' },
       h('h3', { id: 'h-suspended' }, '停權者的有效報名'),
