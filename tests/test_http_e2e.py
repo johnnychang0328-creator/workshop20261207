@@ -699,5 +699,54 @@ class ConcurrencyTests(ServerTestCase):
         self.assertEqual(roster_positions, response_positions)
 
 
+class PaperReorderHttpTests(ServerTestCase):
+    """Spec R2/R3 over HTTP: the captain's sample import moves an earlier-online volunteer to the waitlist."""
+
+    def test_online_volunteer_is_demoted_by_sample_import_and_roster_shows_it(self):
+        signed = self.sign_up("V001", "S003")
+        self.assertEqual(signed.status, 201)
+        self.assertEqual(signed.json()["status"], "confirmed")
+
+        imported = self.post("/api/captain/import/paper/sample", headers=CAPTAIN)
+
+        self.assertEqual(imported.status, 200)
+        data = imported.json()
+        self.assertEqual((data["accepted"], data["confirmed"], data["waitlist"]), (28, 24, 4))
+        self.assertEqual([row["row"] for row in data["rejected"]], [11, 18, 19, 20])
+        self.assertEqual(data["demoted_count"], 1)
+        self.assertEqual(
+            [(e["volunteer_id"], e["shift_id"], e["position"]) for e in data["demoted"]],
+            [("V001", "S003", 1)],
+        )
+        self.assertEqual(data["not_rebalanced"], [])
+
+        mine = self.get("/api/my/signups", as_volunteer("V001")).json()["signups"]
+        s003 = next(item for item in mine if item["shift"]["id"] == "S003")
+        self.assertEqual((s003["status"], s003["position"]), ("waitlist", 1))
+
+        roster = self.get("/api/captain/shifts/S003/roster", CAPTAIN).json()
+        self.assertEqual(
+            sorted(r["volunteer_id"] for r in roster["confirmed"]), ["V009", "V010", "V012", "V013"]
+        )
+        self.assertEqual([(w["volunteer_id"], w["position"]) for w in roster["waitlist"]], [("V001", 1)])
+
+        history = self.get("/api/captain/import/history", CAPTAIN).json()["imports"]
+        self.assertEqual(history[0]["demoted_count"], 1)
+
+        again = self.post("/api/captain/import/paper/sample", headers=CAPTAIN).json()
+        self.assertEqual((again["accepted"], again["demoted"], again["demoted_count"]), (0, [], 0))
+        mine_again = self.get("/api/my/signups", as_volunteer("V001")).json()["signups"]
+        s003_again = next(item for item in mine_again if item["shift"]["id"] == "S003")
+        self.assertEqual((s003_again["status"], s003_again["position"]), ("waitlist", 1))
+        history = self.get("/api/captain/import/history", CAPTAIN).json()["imports"]
+        self.assertEqual([item["demoted_count"] for item in history], [0, 1])
+
+    def test_volunteer_cannot_trigger_an_import(self):
+        reply = self.post("/api/captain/import/paper/sample", headers=as_volunteer("V001"))
+
+        self.assertEqual(reply.status, 403)
+        self.assertEqual(reply.error_code, "FORBIDDEN")
+
+
 if __name__ == "__main__":
     unittest.main()

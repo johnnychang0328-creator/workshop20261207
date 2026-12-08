@@ -78,10 +78,14 @@ if (!FULL || isEnded(FULL)) throw new Error('S003 must exist and be open at the 
 const cardTitle = (s) => `${s.slot}\u3000${s.post}`;
 
 // A volunteer who is not on FULL in the paper CSV, so FULL shows 額滿 with 排候補 for them.
+// Check 6a uses candidates[0]; check 9 uses candidates[1], so the two checks do not share a volunteer.
 const shiftCol = paperCol('班別編號');
 const volCol = paperCol('志工編號');
 const onFull = new Set(paperRows.filter((r) => r[shiftCol] === FULL.id).map((r) => r[volCol]));
-const notOnFull = volunteers.find((v) => v.id !== 'V001' && v.id !== 'V011' && !onFull.has(v.id));
+const candidates = volunteers.filter((v) => v.id !== 'V001' && v.id !== 'V011' && !onFull.has(v.id));
+const notOnFull = candidates[0];
+const onlineVol = candidates[1];
+const nineId = onlineVol ? onlineVol.id : '(none)';
 
 // Two shifts with the same date and slot, if the data has any (needed for the clash check).
 const samePair = shifts
@@ -237,7 +241,24 @@ async function runChecks(browser) {
     }
   });
 
-  // Checks 3, 6, 5, 4 share the captain session and one volunteer session.
+  // Check 9 setup, before the captain's import: onlineVol signs up online for FULL, so the
+  // sample import can push them back to the waitlist. Failures are reported by check 9.
+  let nineSetup = null;
+  if (!onlineVol) {
+    nineSetup = `no volunteer outside ${FULL.id} exists in data/paper_signups.csv`;
+  } else {
+    const setup = await openAs(browser, `vol:${onlineVol.id}`);
+    try {
+      await shiftCard(setup.page, FULL).getByRole('button', { name: '報名', exact: true }).click();
+      await shiftCard(setup.page, FULL).getByText('✔ 已報名', { exact: true }).waitFor();
+    } catch (err) {
+      nineSetup = firstLine(err);
+    } finally {
+      await setup.context.close();
+    }
+  }
+
+  // Checks 3, 9, 6, 5, 4 share the captain session and one volunteer session.
   const cap = await openAs(browser, 'role:captain');
   let vol = null;
   try {
@@ -293,6 +314,30 @@ async function runChecks(browser) {
         throw new Error('V011 still shows 停權中 after the lift');
       }
       return `before import 26 rows all 缺 N 人; import 28 accepted, 4 rejected; chips 人手不足 19 / 正常 5 / 額滿 2; V011 lifted with a reason`;
+    });
+
+    // Check 9: the sample import (check 3) pushed onlineVol back to the waitlist on FULL.
+    await check('9', `志工 ${nineId} 匯入前已線上報名 ${FULL.id}，匯入後出現在「被擠到候補的志工」（第1位、附不通知提醒），本人頁面顯示候補第1位`, async () => {
+      if (nineSetup) throw new Error(`setup before the import failed: ${nineSetup}`);
+      const page = cap.page;
+      await page.getByRole('tab', { name: '紙本匯入' }).click();
+      const region = page.getByRole('region', { name: '被擠到候補的志工', exact: true });
+      await region.waitFor();
+      await page.getByText('系統不會自動通知，請聯絡這些志工').waitFor();
+      const row = region.locator('tbody tr').filter({ hasText: onlineVol.id });
+      if ((await row.count()) !== 1) throw new Error(`${onlineVol.id} is not in 被擠到候補的志工`);
+      // Columns: 班別, 志工, 新的候補順位
+      const cells = (await row.locator('td').allTextContents()).map((text) => text.trim());
+      if (!cells[0].startsWith(FULL.id) || !cells[1].includes(onlineVol.name) || cells[2] !== '第1位') {
+        throw new Error(`row reads ${JSON.stringify(cells)}, expected ${FULL.id}, ${onlineVol.name}, 第1位`);
+      }
+      const own = await openAs(browser, `vol:${onlineVol.id}`);
+      try {
+        await shiftCard(own.page, FULL).getByText('⏳ 候補第1位', { exact: true }).waitFor();
+      } finally {
+        await own.context.close();
+      }
+      return `${cells[1]} on ${FULL.id}: 第1位; own page 候補第1位`;
     });
 
     // Check 6: a full shift shows 額滿 for a volunteer who is not on it, and the clash rule.

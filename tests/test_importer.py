@@ -1,10 +1,11 @@
 """RED-phase tests for vsched.importer: paper CSV import through the sign-up rules, atomic per file."""
 
+import json
 import os
 import unittest
 from unittest import mock
 
-from tests.helpers import DATA_DIR, SLOT_AM, add_shift, make_db
+from tests.helpers import DATA_DIR, SLOT_AM, add_shift, fixed_clock, make_db
 from vsched.errors import RuleError
 
 HEADER = "列號,志工編號,班別編號,登記時間\n"
@@ -196,6 +197,276 @@ class PaperAfterLiftTests(_ImportTestCase):
         self.assertEqual(self._shift_members("S003", "waitlist"), ["V013"])
         self.assertEqual(report["confirmed"], 24)
         self.assertEqual(report["waitlist"], 5)
+
+
+class PaperRebalanceImportTests(_ImportTestCase):
+    """Spec R2: an import re-ranks each affected shift by 登記時間 across online and paper sign-ups."""
+
+    NOW = "2026-12-08 10:00:00"
+
+    def _online(self, vid, shift_id, created_at):
+        from vsched import signups
+
+        return signups.sign_up(
+            self.conn, vid, shift_id, source="web", created_at=created_at, clock=fixed_clock(self.NOW)
+        )
+
+    def _import_at(self, text, clock_value):
+        return _importer().import_paper(
+            self.conn, text, imported_by="captain", clock=fixed_clock(clock_value)
+        )
+
+    def _states(self, shift_id):
+        rows = self.conn.execute(
+            "SELECT volunteer_id, status FROM signups WHERE shift_id = ? AND status != 'cancelled'",
+            (shift_id,),
+        ).fetchall()
+        return {row["volunteer_id"]: row["status"] for row in rows}
+
+    def test_online_signup_is_demoted_by_sample_import_and_listed(self):
+        self._online("V001", "S003", "2026-12-02 08:00:00")
+
+        report = self._import_at(_sample_text(), self.NOW)
+
+        self.assertEqual(
+            (report["total"], report["accepted"], report["confirmed"], report["waitlist"]), (32, 28, 24, 4)
+        )
+        self.assertEqual([item["row"] for item in report["rejected"]], [11, 18, 19, 20])
+        self.assertEqual(len(report["demoted"]), 1)
+        demoted = report["demoted"][0]
+        self.assertEqual(demoted["volunteer_id"], "V001")
+        self.assertEqual(demoted["shift_id"], "S003")
+        self.assertEqual((demoted["from"], demoted["to"], demoted["position"]), ("confirmed", "waitlist", 1))
+        self.assertEqual(report["demoted_count"], 1)
+        self.assertEqual(
+            [(e["volunteer_id"], e["from"], e["to"]) for e in report["moved_up"]],
+            [],
+        )
+        self.assertEqual(report["not_rebalanced"], [])
+        self.assertEqual(
+            self._states("S003"),
+            {"V009": "confirmed", "V010": "confirmed", "V012": "confirmed", "V013": "confirmed", "V001": "waitlist"},
+        )
+        self.assertEqual(self._shift_members("S001", "waitlist"), ["V005", "V006", "V007", "V008"])
+
+    def test_paper_row_later_than_all_online_rows_is_waitlisted_without_demotion(self):
+        add_shift(self.conn, "S910", "2026-12-20", SLOT_AM, "測試崗位", 1, 1)
+        self._online("V001", "S910", "2026-12-01 08:00:00")
+
+        report = self._import_at(HEADER + "1,V002,S910,2026-12-01 09:00\n", self.NOW)
+
+        self.assertEqual((report["accepted"], report["confirmed"], report["waitlist"]), (1, 0, 1))
+        self.assertEqual(report["demoted"], [])
+        self.assertEqual(report["demoted_count"], 0)
+        self.assertEqual(self._states("S910"), {"V001": "confirmed", "V002": "waitlist"})
+
+    def test_first_waitlisted_paper_row_ends_confirmed_and_is_counted_as_confirmed(self):
+        add_shift(self.conn, "S910", "2026-12-20", SLOT_AM, "測試崗位", 1, 1)
+        self._online("V001", "S910", "2026-12-01 09:00:00")
+
+        report = self._import_at(HEADER + "1,V002,S910,2026-12-01 08:00\n", self.NOW)
+
+        self.assertEqual((report["accepted"], report["confirmed"], report["waitlist"]), (1, 1, 0))
+        self.assertEqual([(e["volunteer_id"], e["position"]) for e in report["demoted"]], [("V001", 1)])
+        self.assertEqual(
+            [(e["volunteer_id"], e["from"], e["to"]) for e in report["moved_up"]],
+            [],
+        )
+        self.assertEqual(self._states("S910"), {"V001": "waitlist", "V002": "confirmed"})
+
+    def test_sample_import_on_fresh_db_lists_nothing_and_changes_nothing_internally(self):
+        from vsched import signups as signups_module
+
+        real_rebalance = signups_module.rebalance_shift
+        raw_moves: list[dict] = []
+
+        def record(conn, shift_id, **kwargs):
+            result = real_rebalance(conn, shift_id, **kwargs)
+            raw_moves.extend(result["demoted"] + result["moved_up"])
+            return result
+
+        with mock.patch("vsched.signups.rebalance_shift", side_effect=record):
+            report = self._import_at(_sample_text(), self.NOW)
+
+        self.assertEqual(report["demoted"], [])
+        self.assertEqual(report["moved_up"], [])
+        self.assertEqual(report["demoted_count"], 0)
+        # On a fresh DB sign_up already applies the rows in 登記時間 order, so the rebalance
+        # has nothing to change.
+        self.assertEqual(raw_moves, [])
+        for shift_id, expected_waitlist in (("S001", 4), ("S003", 0)):
+            statuses = [
+                row[0]
+                for row in self.conn.execute(
+                    "SELECT status FROM signups WHERE shift_id = ? AND status != 'cancelled' "
+                    "ORDER BY created_at, id",
+                    (shift_id,),
+                ).fetchall()
+            ]
+            self.assertEqual(statuses, ["confirmed"] * 4 + ["waitlist"] * expected_waitlist)
+
+    def test_paper_row_moved_up_internally_is_not_listed(self):
+        from vsched import signups as signups_module
+
+        self._online("V001", "S003", "2026-12-02 08:00:00")
+        real_rebalance = signups_module.rebalance_shift
+        raw_moves: list[dict] = []
+
+        def record(conn, shift_id, **kwargs):
+            result = real_rebalance(conn, shift_id, **kwargs)
+            raw_moves.extend(result["moved_up"])
+            return result
+
+        with mock.patch("vsched.signups.rebalance_shift", side_effect=record):
+            report = self._import_at(_sample_text(), self.NOW)
+
+        # The rebalance itself moved paper row V013 up from the waitlist, but the report lists
+        # only pre-existing sign-ups, so V013 is absent from moved_up.
+        self.assertIn("V013", [e["volunteer_id"] for e in raw_moves])
+        self.assertEqual(report["moved_up"], [])
+        self.assertEqual([e["volunteer_id"] for e in report["demoted"]], ["V001"])
+
+    def test_pre_existing_waitlisted_volunteer_moves_up_and_is_listed(self):
+        from vsched import signups
+
+        add_shift(self.conn, "S910", "2026-12-20", SLOT_AM, "測試崗位", 1, 1)
+        # V001 is confirmed at 09:00. V002 is waitlisted with an earlier explicit time (08:00),
+        # which online sign-up never produces; this state stands in for a waitlisted row that a
+        # rebalance has left behind.
+        self._online("V001", "S910", "2026-12-01 09:00:00")
+        signups.sign_up(
+            self.conn, "V002", "S910", source="web", created_at="2026-12-01 08:00:00",
+            clock=fixed_clock(self.NOW),
+        )
+
+        report = self._import_at(HEADER + "1,V003,S910,2026-12-01 10:00\n", self.NOW)
+
+        self.assertEqual([(e["volunteer_id"], e["position"]) for e in report["demoted"]], [("V001", 1)])
+        self.assertEqual(
+            [(e["volunteer_id"], e["from"], e["to"]) for e in report["moved_up"]],
+            [("V002", "waitlist", "confirmed")],
+        )
+        self.assertEqual(report["demoted_count"], 1)
+        self.assertEqual(
+            self._states("S910"), {"V002": "confirmed", "V001": "waitlist", "V003": "waitlist"}
+        )
+
+    def test_paper_row_moved_up_by_rebalance_is_not_listed_in_moved_up(self):
+        add_shift(self.conn, "S910", "2026-12-20", SLOT_AM, "測試崗位", 1, 1)
+        self._online("V001", "S910", "2026-12-01 09:30:00")
+        text = HEADER + "1,V002,S910,2026-12-01 09:10\n2,V003,S910,2026-12-01 09:00\n"
+
+        report = self._import_at(text, self.NOW)
+
+        # V003 (09:00) is earlier than V002 (09:10); both paper rows are waitlisted by sign_up.
+        # The rebalance confirms V003, a paper row, so moved_up omits it. V002 keeps its waitlist
+        # status and is not in demoted. V001 is the only listed change.
+        self.assertEqual((report["accepted"], report["confirmed"], report["waitlist"]), (2, 1, 1))
+        self.assertEqual(
+            [(e["volunteer_id"], e["position"]) for e in report["demoted"]],
+            [("V001", 2)],
+        )
+        self.assertEqual(report["moved_up"], [])
+        self.assertEqual(report["demoted_count"], 1)
+        self.assertEqual(
+            self._states("S910"), {"V003": "confirmed", "V002": "waitlist", "V001": "waitlist"}
+        )
+
+    def test_paper_row_confirmed_then_demoted_by_rebalance_is_listed_in_demoted(self):
+        # Reviewer W1 reproduction. V002 (08:00) is waitlisted behind V001 (09:00). Cancelling V001
+        # with SQL frees the seat and leaves V002 waitlisted, a stale state the rebalance has not
+        # yet fixed. V003 is imported at 08:30 into the free seat. sign_up confirms V003, then the
+        # rebalance moves V002 up and V003 down. The captain must see V003 in demoted.
+        add_shift(self.conn, "S910", "2026-12-20", SLOT_AM, "測試崗位", 1, 1)
+        self._online("V001", "S910", "2026-12-01 09:00:00")
+        self._online("V002", "S910", "2026-12-01 08:00:00")
+        self.conn.execute(
+            "UPDATE signups SET status = 'cancelled' WHERE shift_id = 'S910' AND volunteer_id = 'V001'"
+        )
+        self.conn.commit()
+
+        report = self._import_at(HEADER + "1,V003,S910,2026-12-01 08:30\n", self.NOW)
+
+        self.assertEqual((report["accepted"], report["confirmed"], report["waitlist"]), (1, 0, 1))
+        self.assertEqual(
+            [
+                (e["volunteer_id"], e["shift_id"], e["from"], e["to"], e["position"])
+                for e in report["demoted"]
+            ],
+            [("V003", "S910", "confirmed", "waitlist", 1)],
+        )
+        self.assertEqual(report["demoted_count"], 1)
+        self.assertEqual(
+            [(e["volunteer_id"], e["from"], e["to"]) for e in report["moved_up"]],
+            [("V002", "waitlist", "confirmed")],
+        )
+        self.assertEqual(self._states("S910"), {"V002": "confirmed", "V003": "waitlist"})
+        self.assertEqual(
+            self._scalar("SELECT COUNT(*) FROM signups WHERE shift_id = 'S910' AND status = 'waitlist'"),
+            1,
+        )
+
+    def test_ended_shift_is_not_rebalanced_and_keeps_sign_up_status(self):
+        add_shift(self.conn, "S911", "2026-12-10", SLOT_AM, "測試崗位", 1, 1)
+        self._online("V001", "S911", "2026-12-01 08:00:00")
+
+        report = self._import_at(HEADER + "1,V002,S911,2026-12-01 09:00\n", "2026-12-10 09:00:00")
+
+        self.assertEqual(report["not_rebalanced"], ["S911"])
+        self.assertEqual(report["demoted"], [])
+        self.assertEqual(report["demoted_count"], 0)
+        self.assertEqual((report["confirmed"], report["waitlist"]), (0, 1))
+        self.assertEqual(self._states("S911"), {"V001": "confirmed", "V002": "waitlist"})
+
+    def test_failure_in_second_shift_rolls_back_the_whole_import(self):
+        from vsched import signups as signups_module
+
+        add_shift(self.conn, "S910", "2026-12-20", SLOT_AM, "測試崗位", 1, 1)
+        add_shift(self.conn, "S911", "2026-12-21", SLOT_AM, "測試崗位", 1, 1)
+        self._online("V001", "S910", "2026-12-01 09:00:00")
+        self._online("V003", "S911", "2026-12-01 09:00:00")
+        real_rebalance = signups_module.rebalance_shift
+        calls = {"n": 0}
+
+        def fail_on_second_shift(conn, shift_id, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise RuntimeError("simulated failure in the second shift")
+            return real_rebalance(conn, shift_id, **kwargs)
+
+        text = HEADER + "1,V002,S910,2026-12-01 08:00\n2,V004,S911,2026-12-01 08:00\n"
+        with mock.patch("vsched.signups.rebalance_shift", side_effect=fail_on_second_shift):
+            with self.assertRaises(RuntimeError):
+                self._import_at(text, self.NOW)
+
+        self.assertEqual(calls["n"], 2)
+        self.assertEqual(self._scalar("SELECT COUNT(*) FROM signups"), 2)
+        self.assertEqual(self._states("S910"), {"V001": "confirmed"})
+        self.assertEqual(self._states("S911"), {"V003": "confirmed"})
+        self.assertEqual(self._scalar("SELECT COUNT(*) FROM paper_imports"), 0)
+
+    def test_report_keys_are_stored_and_reimport_rebalances_nothing(self):
+        self._online("V001", "S003", "2026-12-02 08:00:00")
+        self._import_at(_sample_text(), self.NOW)
+
+        stored = json.loads(
+            self._scalar("SELECT report_json FROM paper_imports ORDER BY id DESC LIMIT 1")
+        )
+        for key in ("demoted", "moved_up", "not_rebalanced", "demoted_count"):
+            self.assertIn(key, stored)
+        self.assertEqual(stored["demoted_count"], 1)
+
+        again = self._import_at(_sample_text(), self.NOW)
+
+        self.assertEqual(again["accepted"], 0)
+        self.assertEqual(len(again["rejected"]), 32)
+        self.assertEqual(again["demoted"], [])
+        self.assertEqual(again["moved_up"], [])
+        self.assertEqual(again["not_rebalanced"], [])
+        self.assertEqual(again["demoted_count"], 0)
+        self.assertEqual(
+            self._states("S003")["V001"], "waitlist"
+        )
 
 
 if __name__ == "__main__":

@@ -132,6 +132,7 @@ h4 { font-size: 1.05rem; margin: 0.75rem 0 0.25rem; }
 .chip-clash { background: var(--error-bg); color: var(--error-text); }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .conflict-note { color: var(--error-text); font-weight: 700; }
+.notify-note { font-weight: 700; color: var(--warn-text); }
 
 .plain-list { margin: 0; padding: 0; list-style: none; }
 .plain-list li { padding: 8px 0; border-bottom: 1px solid var(--line); }

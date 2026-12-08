@@ -257,6 +257,114 @@ def fill_open_seats_for_volunteer(
     return promoted
 
 
+def rebalance_shift(
+    conn: sqlite3.Connection,
+    shift_id: str,
+    *,
+    now: str | None = None,
+) -> dict:
+    """Re-rank a shift's active sign-ups by (created_at, id) and reassign confirmed and waitlist states.
+
+    Active means `confirmed` or `waitlist`; cancelled rows are ignored. A suspended volunteer's
+    confirmed row keeps its seat and counts toward capacity. A suspended volunteer's waitlist
+    row stays waitlisted. The remaining seats (capacity minus occupied suspended seats) go to
+    the other rows in time order, and the rest of those rows are waitlisted. Only rows whose
+    status changes are updated. `waitlist -> confirmed` sets `promoted_at` to `now`, and
+    `confirmed -> waitlist` clears `promoted_at`. `created_at` is never changed, so a second
+    call on the same state changes nothing.
+
+    The function runs inside the caller's transaction when one is open (db.tx nests), or in
+    its own transaction otherwise.
+
+    Args:
+        conn: open database connection.
+        shift_id: id of the shift to rebalance.
+        now: timestamp `YYYY-MM-DD HH:MM:SS` written to `promoted_at`. Defaults to db.now_str().
+
+    Returns:
+        dict with "demoted" and "moved_up" lists. Each entry has signup_id, volunteer_id, name,
+        shift_id, from, to, and position. For demoted entries, position is the 1-based waitlist
+        rank after the rebalance. For moved-up entries, position is None. Every changed row on the
+        shift is reported, including rows created earlier in the same transaction (for example
+        paper rows that `sign_up` waitlisted and this call then confirmed). `importer.import_paper`
+        reports `demoted` unfiltered, so it includes this import's paper rows, and filters only
+        `moved_up` down to signups that existed before the import started.
+
+    Raises:
+        RuleError: UNKNOWN_SHIFT (404) when the shift does not exist.
+    """
+    demoted: list[dict] = []
+    moved_up: list[dict] = []
+    with db.tx(conn):
+        timestamp = now or db.now_str()
+        shift = conn.execute(
+            "SELECT id, capacity FROM shifts WHERE id = ?", (shift_id,)
+        ).fetchone()
+        if shift is None:
+            raise RuleError("UNKNOWN_SHIFT", f"找不到班別：{shift_id}", 404)
+
+        rows = conn.execute(
+            "SELECT g.id, g.volunteer_id, g.status, v.name FROM signups g "
+            "JOIN volunteers v ON v.id = g.volunteer_id "
+            "WHERE g.shift_id = ? AND g.status IN ('confirmed', 'waitlist') "
+            "ORDER BY g.created_at, g.id",
+            (shift_id,),
+        ).fetchall()
+
+        suspended: dict[str, bool] = {}
+        for row in rows:
+            if row["volunteer_id"] not in suspended:
+                suspended[row["volunteer_id"]] = rules.suspension_status(
+                    conn, row["volunteer_id"]
+                )["suspended"]
+
+        occupied = sum(
+            1
+            for row in rows
+            if row["status"] == "confirmed" and suspended[row["volunteer_id"]]
+        )
+        remaining = shift["capacity"] - occupied
+        changes: list[tuple[sqlite3.Row, str]] = []
+        for row in rows:
+            if suspended[row["volunteer_id"]]:
+                target = row["status"]
+            elif remaining > 0:
+                target = "confirmed"
+                remaining -= 1
+            else:
+                target = "waitlist"
+            if target != row["status"]:
+                changes.append((row, target))
+
+        for row, target in changes:
+            entry = {
+                "signup_id": row["id"],
+                "volunteer_id": row["volunteer_id"],
+                "name": row["name"],
+                "shift_id": shift_id,
+                "from": row["status"],
+                "to": target,
+                "position": None,
+            }
+            if target == "confirmed":
+                conn.execute(
+                    "UPDATE signups SET status = 'confirmed', promoted_at = ? WHERE id = ?",
+                    (timestamp, row["id"]),
+                )
+                moved_up.append(entry)
+            else:
+                conn.execute(
+                    "UPDATE signups SET status = 'waitlist', promoted_at = NULL WHERE id = ?",
+                    (row["id"],),
+                )
+                demoted.append(entry)
+
+        for entry in demoted:
+            entry["position"] = _waitlist_rank(conn, entry["signup_id"], shift_id)
+
+    return {"demoted": demoted, "moved_up": moved_up}
+
+
 def cancel(
     conn: sqlite3.Connection,
     signup_id: int,

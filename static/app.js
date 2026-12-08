@@ -28,6 +28,7 @@ const state = {
   onlyShort: false,
   hoursMonth: '',
   rosterShiftId: null,
+  lastImport: null, // Last import report, kept on the import tab until the next import or identity change.
 };
 let seq = 0; // Newest paint wins; older slow responses are discarded.
 
@@ -154,6 +155,7 @@ function onIdentityChange(event) {
   state.identity = parseIdentityValue(event.target.value);
   state.tab = 'overview';
   state.rosterShiftId = null;
+  state.lastImport = null;
   try {
     if (state.identity) localStorage.setItem(STORAGE_KEY, JSON.stringify(state.identity));
     else localStorage.removeItem(STORAGE_KEY);
@@ -529,9 +531,11 @@ async function importSample() {
 }
 
 async function buildImport(result) {
-  const [issues, history] = await Promise.all([
+  if (result) state.lastImport = result;
+  const [issues, history, shiftData] = await Promise.all([
     api('GET', '/api/captain/data-issues'),
     api('GET', '/api/captain/import/history'),
+    api('GET', '/api/shifts'),
   ]);
   const fileInput = h('input', { type: 'file', id: 'csv-file', accept: '.csv,text/csv' });
   return [
@@ -541,19 +545,19 @@ async function buildImport(result) {
       h('div', { class: 'btn-row' },
         h('button', { type: 'button', class: 'btn primary', onclick: () => run(() => importFile(fileInput)) }, '上傳匯入'),
         h('button', { type: 'button', class: 'btn', onclick: () => run(importSample) }, '匯入示範資料'))),
-    result ? importResult(result) : null,
+    state.lastImport ? importResult(state.lastImport, shiftData.shifts || []) : null,
     h('section', { class: 'block', 'aria-labelledby': 'h-issues' },
       h('h3', { id: 'h-issues' }, '資料異常紀錄'),
       table('資料異常紀錄', ['編號', '來源', '參照', '類型', '說明', '時間'],
         (issues.issues || []).map((x) => tr(x.id, x.source, x.ref, x.kind, x.detail, x.created_at)))),
     h('section', { class: 'block', 'aria-labelledby': 'h-history' },
       h('h3', { id: 'h-history' }, '匯入歷史'),
-      table('匯入歷史', ['編號', '匯入時間', '匯入者', '總列數', '成功', '拒絕'],
-        (history.imports || []).map((x) => tr(x.id, x.imported_at, x.imported_by, x.total, x.accepted, x.rejected)))),
+      table('匯入歷史', ['編號', '匯入時間', '匯入者', '總列數', '成功', '拒絕', '被擠到候補'],
+        (history.imports || []).map((x) => tr(x.id, x.imported_at, x.imported_by, x.total, x.accepted, x.rejected, x.demoted_count ?? 0)))),
   ];
 }
 
-function importResult(res) {
+function importResult(res, shifts) {
   const rejected = res.rejected || [];
   const counts = [
     ['總列數', res.total],
@@ -568,7 +572,8 @@ function importResult(res) {
       h('div', { class: 'count' }, h('dt', null, label), h('dd', null, String(value ?? 0))))),
     h('h4', null, '拒絕的列'),
     table('拒絕的列', ['列號', '志工編號', '班別編號', '原因代碼', '說明'],
-      rejected.map((r) => tr(r.row, r.volunteer_id, r.shift_id, r.code, r.message))));
+      rejected.map((r) => tr(r.row, r.volunteer_id, r.shift_id, r.code, r.message))),
+    demotedSection(res, shifts));
 }
 
 // ---------- Captain: hours ----------

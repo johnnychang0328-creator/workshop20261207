@@ -1,6 +1,7 @@
 'use strict';
 
-// Shared helpers for app.js: DOM builders, date and status text, and file reading.
+// Shared helpers for app.js: DOM builders, date and status text, import report sections,
+// and file reading.
 // index.html loads this file before app.js. Classic scripts share one global scope.
 
 const WEEKDAYS = ['日', '一', '二', '三', '四', '五', '六'];
@@ -60,6 +61,31 @@ function statusChip(status, position) {
 // Shown on a shift that has started. The symbol and text carry the meaning, not the colour.
 function endedChip() {
   return h('span', { class: 'chip chip-ended' }, '■ 已結束');
+}
+
+// Captain import result: the volunteers pushed to the waitlist and the shifts that were not
+// re-ranked. `shifts` is GET /api/shifts; a shift id missing from it shows only the id.
+function demotedSection(report, shifts) {
+  const demoted = report.demoted || [];
+  const skipped = report.not_rebalanced || [];
+  if (!demoted.length && !skipped.length) return [];
+  const byId = new Map((shifts || []).map((s) => [s.id, s]));
+  const label = (id) => {
+    const s = byId.get(id);
+    return s ? `${id}：${shiftLabel(s)}` : id;
+  };
+  const nodes = [];
+  if (demoted.length) {
+    nodes.push(
+      h('h4', null, '被擠到候補的志工'),
+      h('p', { class: 'notify-note' }, '⚠ 系統不會自動通知，請聯絡這些志工'),
+      table('被擠到候補的志工', ['班別', '志工', '新的候補順位'],
+        demoted.map((d) => tr(label(d.shift_id), `${d.volunteer_id}　${d.name}`, `第${d.position}位`))));
+  }
+  if (skipped.length) {
+    nodes.push(h('p', { class: 'muted' }, `已開始的班別未重新排序：${skipped.map(label).join('、')}`));
+  }
+  return nodes;
 }
 
 function readText(file) {

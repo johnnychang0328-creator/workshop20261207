@@ -8,7 +8,7 @@ import io
 import json
 import sqlite3
 from pathlib import Path
-from typing import Union
+from typing import Callable, Optional, Union
 
 from vsched import db, signups
 from vsched.errors import RuleError
@@ -32,16 +32,51 @@ def import_paper(
     csv_text: str,
     *,
     imported_by: str,
-    now: str | None = None,
+    now: Optional[str] = None,
+    clock: Optional[Callable[[], str]] = None,
 ) -> dict:
-    """Apply a paper sign-up CSV through the sign-up rules and record the import in `paper_imports`.
+    """Apply a paper sign-up CSV through the sign-up rules, re-rank the affected shifts, and record the import.
 
-    Rows are applied in order of (登記時間, 列號), not file order. Rows that fail to parse or that
-    the rules reject are reported and skipped. Any unexpected exception rolls back the whole import.
-    Raises RuleError("BAD_CSV") before writing anything when the header or row count is invalid.
-    Returns a dict with import_id, total, accepted, confirmed, waitlist, and rejected.
+    Rows are applied in order of (登記時間, 列號), not file order. Each accepted row goes through
+    `signups.sign_up`, so the usual rules (unknown ids, suspension, duplicates, slot conflicts)
+    apply. Afterwards every shift that received an accepted row is re-ranked with
+    `signups.rebalance_shift`, by 登記時間 across online and paper sign-ups together. A shift
+    whose start has passed on the clock is listed in `not_rebalanced` and keeps the statuses
+    `sign_up` gave it. Rows that fail to parse or that the rules reject are reported and skipped.
+    The whole import is one transaction, so an unexpected exception rolls everything back.
+
+    `demoted` lists every sign-up the rebalance moved from confirmed to waitlist, including this
+    import's paper rows. A paper row that `sign_up` confirmed and the rebalance then waitlisted
+    is listed, because the captain needs to know who lost the seat. Its position is the waitlist
+    rank after the re-ranking.
+
+    `moved_up` lists only pre-existing sign-ups, meaning rows that existed before this import
+    started. A paper row that the rebalance moved from waitlist to confirmed is not listed. Its
+    final status is already counted in `confirmed`, and no one lost a seat because of it.
+
+    Args:
+        conn: open database connection.
+        csv_text: CSV text with the header 列號,志工編號,班別編號,登記時間.
+        imported_by: who ran the import, stored in `paper_imports`.
+        now: optional fixed timestamp used for every time value in the import (tests only).
+        clock: zero-argument callable returning "YYYY-MM-DD HH:MM:SS". Defaults to db.now_str.
+            It is read once, inside the write transaction, and that value drives the start
+            check, `promoted_at`, and `imported_at`.
+
+    Returns:
+        dict with import_id, total, accepted, confirmed, waitlist, rejected, demoted, moved_up,
+        not_rebalanced, and demoted_count. `accepted`, `confirmed`, and `waitlist` describe this
+        import's accepted rows. `confirmed` and `waitlist` use their final statuses after the
+        re-ranking. `demoted` lists every sign-up moved to the waitlist, paper rows of this import
+        included. `moved_up` lists pre-existing sign-ups moved to confirmed (see the note above).
+        `demoted_count` equals `len(demoted)`. Entries have the shape that
+        `signups.rebalance_shift` returns.
+
+    Raises:
+        RuleError: BAD_CSV (400) before any write when the header or the row count is invalid.
     """
     rows = _read_rows(csv_text)
+    read_clock = clock if clock is not None else db.now_str
 
     valid: list[tuple[str, int, int, str, str]] = []  # (created_at, row_no, index, volunteer_id, shift_id)
     outcomes: list[tuple[int, int, dict]] = []  # (row_no, index, rejected entry)
@@ -52,14 +87,19 @@ def import_paper(
             continue
         valid.append((entry["created_at"], entry["row"], index, entry["volunteer_id"], entry["shift_id"]))
 
-    accepted = 0
-    confirmed = 0
-    waitlist = 0
+    accepted_ids: list[int] = []
+    touched_shifts: list[str] = []
     with db.tx(conn):
+        stamp = now or read_clock()
         for created_at, row_no, index, volunteer_id, shift_id in sorted(valid):
             try:
                 result = signups.sign_up(
-                    conn, volunteer_id, shift_id, source="paper", created_at=created_at
+                    conn,
+                    volunteer_id,
+                    shift_id,
+                    source="paper",
+                    created_at=created_at,
+                    clock=lambda: stamp,
                 )
             except RuleError as exc:
                 outcomes.append(
@@ -70,21 +110,49 @@ def import_paper(
                     )
                 )
                 continue
-            accepted += 1
-            if result["status"] == "confirmed":
+            accepted_ids.append(result["id"])
+            if shift_id not in touched_shifts:
+                touched_shifts.append(shift_id)
+
+        paper_ids = set(accepted_ids)
+        demoted: list[dict] = []
+        moved_up: list[dict] = []
+        not_rebalanced: list[str] = []
+        for shift_id in touched_shifts:
+            shift = conn.execute(
+                "SELECT date, slot FROM shifts WHERE id = ?", (shift_id,)
+            ).fetchone()
+            if signups._is_ended(shift["date"], shift["slot"], stamp):
+                not_rebalanced.append(shift_id)
+                continue
+            moves = signups.rebalance_shift(conn, shift_id, now=stamp)
+            demoted.extend(moves["demoted"])
+            moved_up.extend(e for e in moves["moved_up"] if e["signup_id"] not in paper_ids)
+
+        confirmed = 0
+        waitlist = 0
+        for signup_id in accepted_ids:
+            status = conn.execute(
+                "SELECT status FROM signups WHERE id = ?", (signup_id,)
+            ).fetchone()["status"]
+            if status == "confirmed":
                 confirmed += 1
-            else:
+            elif status == "waitlist":
                 waitlist += 1
 
         rejected = [entry for _, _, entry in sorted(outcomes, key=lambda item: (item[0], item[1]))]
         report = {
             "total": len(rows),
-            "accepted": accepted,
+            "accepted": len(accepted_ids),
             "confirmed": confirmed,
             "waitlist": waitlist,
             "rejected": rejected,
+            "demoted": demoted,
+            "moved_up": moved_up,
+            "not_rebalanced": not_rebalanced,
+            "demoted_count": len(demoted),
         }
-        imported_at = now or db.now_str()
+        imported_at = stamp
         cursor = conn.execute(
             "INSERT INTO paper_imports(imported_at, imported_by, total, accepted, rejected, report_json) "
             "VALUES (?, ?, ?, ?, ?, ?)",
@@ -92,7 +160,7 @@ def import_paper(
                 imported_at,
                 imported_by,
                 len(rows),
-                accepted,
+                len(accepted_ids),
                 len(rejected),
                 json.dumps(report, ensure_ascii=False),
             ),

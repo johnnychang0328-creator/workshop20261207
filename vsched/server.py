@@ -284,22 +284,40 @@ def _import_paper(req: _Request):
         raise RuleError("BAD_CSV", "檔案編碼須為 UTF-8", 400)
     from vsched import importer  # lazy: the importer module may still be in flight
 
-    return 200, importer.import_paper(req.conn, text, imported_by="captain")
+    return 200, importer.import_paper(req.conn, text, imported_by="captain", clock=req.clock)
 
 
 def _import_sample(req: _Request):
     from vsched import importer  # lazy: the importer module may still be in flight
 
     text = importer.load_sample(req.data_dir)
-    return 200, importer.import_paper(req.conn, text, imported_by="captain")
+    return 200, importer.import_paper(req.conn, text, imported_by="captain", clock=req.clock)
+
+
+def _stored_demoted_count(report_json: str) -> int:
+    """Return `demoted_count` from a stored import report, or 0 when the report predates that key."""
+    try:
+        report = json.loads(report_json)
+    except (TypeError, ValueError):
+        return 0
+    if not isinstance(report, dict):
+        return 0
+    value = report.get("demoted_count", 0)
+    return value if isinstance(value, int) else 0
 
 
 def _import_history(req: _Request):
+    """List paper imports, newest first. Each item carries `demoted_count` read from the stored report."""
     rows = req.conn.execute(
-        "SELECT id, imported_at, imported_by, total, accepted, rejected "
+        "SELECT id, imported_at, imported_by, total, accepted, rejected, report_json "
         "FROM paper_imports ORDER BY id DESC"
     ).fetchall()
-    return 200, {"imports": [dict(row) for row in rows]}
+    imports = []
+    for row in rows:
+        item = {key: row[key] for key in ("id", "imported_at", "imported_by", "total", "accepted", "rejected")}
+        item["demoted_count"] = _stored_demoted_count(row["report_json"])
+        imports.append(item)
+    return 200, {"imports": imports}
 
 
 def _data_issues(req: _Request):

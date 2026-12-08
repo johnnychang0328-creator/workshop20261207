@@ -16,7 +16,7 @@
 |---|---|---|
 | 志工報名、取消與候補 | 志工畫面 | 名額滿時排候補。已確認的報名被取消時，依候補順序遞補。 |
 | 人手不足的班別 | 總覽 | 每班顯示「缺 N 人」，可勾選「只看人手不足」。 |
-| 紙本報名匯入 | 紙本匯入 | 上傳 CSV，或按「匯入示範資料」。每列套用報名規則，被拒絕的列會列出原因。 |
+| 紙本報名匯入 | 紙本匯入 | 上傳 CSV，或按「匯入示範資料」。每列套用報名規則，被拒絕的列會列出原因。匯入後，同班的紙本與線上報名會依登記時間重新排序，被擠到候補的志工列在結果頁（見第 5 節）。 |
 | 缺席停權與解除 | 志工與停權 | 缺席達 2 次即停權。隊長填寫原因後可解除，解除紀錄會保留。 |
 | 服務時數報表 | 時數報表 | 每位志工的出席次數、缺席次數與服務時數，可依月份篩選。名冊外的志工編號列在合計之後，標為「未知志工」。 |
 | CSV 匯出 | 匯出 | 下載「總覽」、「報名名單」與「時數報表」三個檔案。 |
@@ -154,7 +154,7 @@ python app.py --reset
 
 ### 候補與遞補
 
-- 候補順序依 `created_at`，相同時再依 `id`。`created_at` 是伺服器的本地時間，精確到秒。紙本匯入則使用「登記時間」。
+- 候補順序依 `created_at`，相同時再依 `id`。`created_at` 是伺服器的本地時間，精確到秒。紙本匯入則使用「登記時間」，並會在匯入後與同班的線上報名一起重新排序（見第 5 節）。
 - 已確認的報名被取消時，系統會找出候補中第一位未被停權的志工，改為已確認，並寫入 `promoted_at`。
 - 被停權的候補者會被跳過，保留候補狀態。
 - 班別已開始後，隊長取消已確認的報名，仍會遞補候補第一位（見上節，A2）。
@@ -173,6 +173,31 @@ python app.py --reset
 2,V002,S001,2026-12-01 10:25
 ```
 
+### 重新排序規則
+
+紙本匯入後，只要某班別有一列紙本報名被接受，該班別就會重新排序。系統自 2026-12-08 起採用這項規則（PM 決定，對應 PM-F1 選項 a）。
+
+- 同一班別的所有有效報名（已確認與候補，包括線上報名）依「登記時間」排序。登記時間相同（到秒）時，先寫入的報名在前。匯入前已存在的線上報名一定先寫入。
+- 前 N 位（N 為班別容量）為已確認，其餘為候補。已確認的線上報名可能因此被移到候補。
+- 系統不會自動通知任何人。志工下次開啟頁面時，會看到新的狀態（例如「候補第1位」）。
+- 隊長的匯入結果頁會顯示「被擠到候補的志工」表（班別、志工、新的候補順位），並提醒要聯絡這些志工。
+- 班別已開始（以伺服器時間判斷）時，不重新排序，該班別列在結果頁的「已開始的班別未重新排序」。隊長的操作不受開始時間限制，但重新排序仍不套用於已開始的班別。
+- 重新匯入同一個檔案不會改變任何狀態。已接受的列都會變成 `DUPLICATE_SIGNUP`，因此沒有班別需要重新排序。
+- 整批匯入仍在同一個交易中完成。
+- 匯入結果保留在「紙本匯入」頁，切換頁籤後仍會顯示，直到下一次匯入或更換身分。重新整理頁面後會消失。
+
+匯入結果的報告欄位如下。報告存於 `paper_imports.report_json`。
+
+| 欄位 | 內容 |
+|---|---|
+| `confirmed`、`waitlist` | 本次匯入接受的紙本列，依重新排序後的最終狀態計算。 |
+| `demoted` | 重新排序把已確認改為候補的每一筆報名，包含本次匯入的紙本列。每筆有班別、志工與新的候補順位（`position`）。 |
+| `moved_up` | 只含匯入前就已存在的報名，由候補升為已確認。本次匯入的紙本列不列入，因為它們已計入 `confirmed`。 |
+| `not_rebalanced` | 因班別已開始而未重新排序的班別編號。 |
+| `demoted_count` | `demoted` 的筆數。匯入歷史列表的「被擠到候補」欄顯示此數字；舊的匯入紀錄沒有此欄位，顯示 0。 |
+
+「被擠到候補」名單只在匯入結果頁顯示，並存於資料庫中。沒有 API 能在之後取回完整名單（見第 8 節）。
+
 ### 匯入規則
 
 - 系統依「登記時間」、再依「列號」排序後逐列處理，不是依檔案順序。
@@ -188,6 +213,7 @@ python app.py --reset
 在剛載入示範資料的資料庫上匯入 `data/paper_signups.csv`（32 列）：
 
 - 接受 28 筆：已確認 24、候補 4。
+- 在剛載入示範資料的資料庫上，重新排序不改變任何狀態，`demoted` 與 `moved_up` 皆為空。（報名規則已依登記時間順序套用每一列，因此排序結果與原本相同。）
 - 拒絕 4 筆：
 
 | 列號 | 志工 | 班別 | 代碼 | 原因 |
@@ -250,9 +276,9 @@ python app.py --reset
 | GET | `/api/captain/volunteers` | 隊長 | 志工名冊、停權狀態與解除紀錄。 |
 | POST | `/api/captain/suspensions/{vid}/lift` | 隊長 | 內容 `{"reason": "……"}`。回傳 `{lift, promoted}`。 |
 | GET | `/api/captain/hours?month=2026-11` | 隊長 | 時數報表。回傳 `rows`（名冊內志工）、`totals`（合計，只含名冊內志工）、`skipped_slots`，以及 `unknown`（未知志工列表，每筆含 `volunteer_id`、`name`、`team`、`attended`、`absent`、`hours`）。 |
-| POST | `/api/captain/import/paper` | 隊長 | 請求內容為原始 CSV 文字。伺服器不檢查 Content-Type。 |
-| POST | `/api/captain/import/paper/sample` | 隊長 | 匯入 `data/paper_signups.csv`。 |
-| GET | `/api/captain/import/history` | 隊長 | 匯入紀錄，不含完整報告。 |
+| POST | `/api/captain/import/paper` | 隊長 | 請求內容為原始 CSV 文字。伺服器不檢查 Content-Type。回傳匯入報告，含 `demoted`、`moved_up`、`not_rebalanced`、`demoted_count`。 |
+| POST | `/api/captain/import/paper/sample` | 隊長 | 匯入 `data/paper_signups.csv`，回傳內容同上。 |
+| GET | `/api/captain/import/history` | 隊長 | 匯入紀錄，每筆含 `demoted_count`，不含完整報告。 |
 | GET | `/api/captain/data-issues` | 隊長 | 資料問題列表。 |
 | GET | `/api/captain/export/overview.csv`、`signups.csv`、`hours.csv` | 隊長 | CSV 下載，附 `Content-Disposition: attachment`。 |
 | GET | `/` | 不需要 | 首頁 `static/index.html`。 |
@@ -295,6 +321,18 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/api/signups `
 5. 每次啟動都會讀取 `data/volunteers.json` 與 `data/attendance_nov.json`，即使資料庫已存在。檔案缺少或格式錯誤時，啟動失敗，不改變任何資料。未知志工紀錄以 `INSERT OR IGNORE` 寫入，重複啟動不會新增資料。它使用 JSON 檔中的名冊，而不是資料庫 `volunteers` 表中的名冊；若兩者不一致，同一位志工可能同時出現在名冊列與未知志工列。
 6. 未知志工的編號、出勤日期與班別是個人資料，存放於 `var/volunteer.db` 的 `attendance_unknown` 表。只有隊長在時數報表與時數 CSV 中看得到，志工看不到。
 
+### 紙本匯入的殘餘風險
+
+以下風險是紙本匯入重新排序的設計或已接受的限制。安全審查（2026-12-08）已評為 PASS，這些項目不阻擋上線，但隊長必須知道。
+
+1. **隊長可以依設計把志工擠到候補，系統不通知志工。** 隊長要查看匯入結果頁的「被擠到候補的志工」表，並自行聯絡這些志工。
+2. **排序依據是紙本上手寫的登記時間。** 系統只檢查格式，不檢查範圍。錯誤的年份（例如 0001 年）會改變班別的順序，一次匯入可能擠掉多個班別的志工。要還原時，取消錯誤的紙本報名，之後的候補會依時間順序遞補。
+3. **被擠到候補的名單只在匯入結果頁與資料庫（`paper_imports.report_json`）中。** 沒有 API 能在之後取回完整名單，匯入歷史只顯示人數。離開頁面前請先抄下名單。`imported_by` 記錄的是角色標籤 `captain`，不是操作者本人（本節開頭第 1 點的身分說明）。
+4. **匯入時會占用資料庫寫入鎖。** 整批匯入（最多 5,000 列）在同一個交易中執行，其他寫入最多等待 5 秒，之後可能得到 503 `BUSY`。
+5. **匯入歷史列表會讀取每一筆已存的報告。** 報告包含完整的拒絕列表，匯入次數多時歷史列表會變慢。
+
+建議：匯入前先檢查「登記時間」欄，確認年份與格式正確。匯入時不要讓志工同時報名。
+
 其他實作上的保護：
 
 - 所有 SQL 都使用 `?` 參數，不拼接使用者輸入。
@@ -310,17 +348,18 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/api/signups `
 python -X utf8 -m unittest discover -s tests -t .
 ```
 
-目前結果為 `Ran 200 tests`，最後一行為 `OK`。
+目前結果為 `Ran 224 tests`，最後一行為 `OK`。
 
 | 測試檔 | 測試數 | 涵蓋範圍 |
 |---|---|---|
 | `tests/test_seed.py` | 26 | 首次載入的數量、去重、資料問題、重複載入不變、未知志工出勤的補寫。 |
 | `tests/test_rules.py` | 15 | 缺席計數、停權判斷、解除停權。 |
 | `tests/test_signups.py` | 50 | 報名規則、開始時間邊界（開始前一秒可報名，開始時刻即已結束）、候補、取消、遞補、並行報名的名額上限、`ended` 欄位。 |
+| `tests/test_rebalance.py` | 11 | `rebalance_shift`：依登記時間重新排序、已排好的班別不變、同秒先寫入者優先、停權者保留名額且不被遞補、取消的報名不計、`created_at` 不變、候補順位與 `_waitlist_rank` 一致。 |
 | `tests/test_reports.py` | 24 | 時段時數、總覽、時數報表（含未知志工）、CSV 格式。 |
-| `tests/test_importer.py` | 14 | 紙本匯入的 28、24、4、4 結果、重複匯入、原子性、BAD_CSV。 |
+| `tests/test_importer.py` | 25 | 紙本匯入的 28、24、4、4 結果、重複匯入、原子性、BAD_CSV；重新排序後的 `demoted`、`moved_up`、`not_rebalanced` 與 `demoted_count`。 |
 | `tests/test_app.py` | 34 | 命令列參數、`--reset` 的備份與拒絕、埠號被占用的情況。 |
-| `tests/test_http_e2e.py` | 37 | HTTP 介面、身分、開始時間（409 `SHIFT_STARTED`）、`ended` 欄位、未知志工的時數 JSON 與 CSV、靜態檔案路徑、Host 檢查、請求大小限制、匯出。 |
+| `tests/test_http_e2e.py` | 39 | HTTP 介面、身分、開始時間（409 `SHIFT_STARTED`）、`ended` 欄位、未知志工的時數 JSON 與 CSV、靜態檔案路徑、Host 檢查、請求大小限制、匯出。 |
 
 HTTP 測試會在測試程序內以 `vsched.server.make_server`（埠號 0，綁定 127.0.0.1）啟動伺服器，並在執行緒中服務請求。測試不會執行 `app.py`，也不會開啟瀏覽器。測試使用暫存資料夾，不會寫入 `var/`。
 
@@ -364,7 +403,7 @@ python -X utf8 tests/ui_smoke/run_ui_smoke.py
 Remove-Item -Recurse -Force .tmp-verify\node_modules
 ```
 
-**檢查內容**（最近一次結果：8 PASS、0 FAIL、1 SKIP）：
+**檢查內容**（最近一次結果：9 PASS、0 FAIL、1 SKIP）：
 
 | 編號 | 檢查內容 |
 |---|---|
@@ -377,6 +416,7 @@ Remove-Item -Recurse -Force .tmp-verify\node_modules
 | 6b | 時段衝突不可報：SKIP。示範資料中沒有兩個同日同時段的班別，因此未在瀏覽器中檢查這個標籤。 |
 | 7 | S001（2026-12-14 上午，已結束）對志工 V001：顯示「已結束」與已報名狀態，沒有任何操作按鈕；頁面以 `fetch` 直接 POST 報名，回傳 409 `SHIFT_STARTED`。 |
 | 8 | 隊長的時數報表列出 V031 未知志工列（出席 0、缺席 1），並顯示「以下志工編號不在名冊中，請確認」。 |
+| 9 | 紙本匯入後的重新排序。V003 在匯入前已線上報名 S003，當時班別還有空位，V003 得到確認席位。示範檔中 S003 的 4 位紙本志工（V009、V010、V012、V013）登記時間都較早，因此匯入後 V003 被擠到候補第 1 位。隊長的「被擠到候補的志工」表列出 V003（班別 S003、新的候補順位第 1 位），並顯示不通知的提醒；V003 的頁面顯示「候補第1位」。 |
 
 **此測試找到並修正的問題：**
 
@@ -395,7 +435,8 @@ Remove-Item -Recurse -Force .tmp-verify\node_modules
 - **6b 時段衝突不可報標籤**：示範資料沒有同日同時段的班別，瀏覽器中未檢查。
 - **Excel 開啟匯出檔**：CSV 的 BOM 與中文顯示未用 Excel 實測。
 - **其他裝置與真實區域網路**：目前只測試本機連線。
-- **PM-F1 尚未決定**：紙本與線上登記誰優先。目前維持「已確認的線上報名不被取代」，見 `.kiro/specs/2026-12-07-volunteer-scheduling/prd/pm-open-questions.md` 的追問清單。
+- **PM-F1 已答覆（2026-12-08，選項 a）**：紙本登記依登記時間與線上報名一起排序，已確認的線上報名可能被移到候補（見第 5 節）。這個規則已實作。詳見 `.kiro/specs/2026-12-07-volunteer-scheduling/prd/pm-open-questions.md`。
+- **假設 A6 至 A10 尚未經 PM 確認**：同一志工同一班紙本與線上都有報名時仍拒絕為重複報名；已開始的班別不重新排序；停權志工保留既有名額且不被遞補；同一秒先寫入者優先；只有紙本匯入會重新排序。PM-F2（登記時間的合理性檢查與大量擠出時的確認）也尚未決定。
 
 其他未驗證：Windows 真實檔案系統上靜態路徑結尾為點號（例如 `app.js.`）的行為；`--reset` 與另一個伺服器同時執行時的行為；真實網路上的 Host 檢查（目前只有程序內測試）。
 
@@ -419,17 +460,17 @@ Remove-Item -Recurse -Force .tmp-verify\node_modules
 - `vsched/errors.py`：`RuleError`，業務錯誤的代碼、訊息與 HTTP 狀態。
 - `vsched/seed.py`：首次載入 `data/`，記錄資料問題；每次啟動補寫未知志工出勤（`ensure_unknown_attendance`）。
 - `vsched/rules.py`：缺席計數（`absences`）、停權判斷（`SUSPEND_THRESHOLD`）、解除停權、停權訊息。
-- `vsched/signups.py`：報名（`sign_up`）、取消（`cancel`）、開始時間判斷（`SHIFT_STARTED`、`ended`）、候補遞補（`fill_open_seats`）、我的報名與班別清單。
+- `vsched/signups.py`：報名（`sign_up`）、取消（`cancel`）、開始時間判斷（`SHIFT_STARTED`、`ended`）、候補遞補（`fill_open_seats`）、依登記時間重新排序一個班別（`rebalance_shift`）、我的報名與班別清單。
 - `vsched/reports.py`：時段時數（`parse_slot_hours`）、總覽、名單、時數報表（含未知志工 `unknown`）與 CSV 格式化（`to_csv`）。
-- `vsched/importer.py`：紙本 CSV 匯入（`import_paper`）與示範檔載入（`load_sample`）。
+- `vsched/importer.py`：紙本 CSV 匯入（`import_paper`，匯入後依登記時間重新排序受影響的班別，並寫入報告）與示範檔載入（`load_sample`）。
 - `vsched/server.py`：HTTP 伺服器與路由、身分與 Host 檢查、靜態檔案、`--reset` 備份、`make_server`（固定時鐘注入）、`run`。
 - `static/index.html`：頁面骨架，依序載入 `style.css`、`ui.js`、`app.js`。
-- `static/ui.js`：共用的 DOM 輔助函式與顯示用的標籤函式（例如 `h`、`table`、`endedChip`），以 `textContent` 建立元素。必須在 `app.js` 之前載入。
+- `static/ui.js`：共用的 DOM 輔助函式與顯示用的標籤函式（例如 `h`、`table`、`endedChip`、`demotedSection`），以 `textContent` 建立元素。`demotedSection` 產生匯入結果中的「被擠到候補的志工」表與「已開始的班別未重新排序」說明。必須在 `app.js` 之前載入。
 - `static/app.js`：前端邏輯。呼叫 API，並以 `textContent` 顯示資料。
 - `static/style.css`：樣式。
 - `tests/__init__.py`：測試套件說明。
 - `tests/helpers.py`：建立測試資料庫與測試班別、志工的輔助函式，以及固定時鐘 `fixed_clock()`（`FIXED_NOW = 2026-12-08 10:00:00`）。
-- `tests/test_seed.py`、`test_rules.py`、`test_signups.py`、`test_reports.py`、`test_importer.py`、`test_app.py`、`test_http_e2e.py`：見第 9 節。
+- `tests/test_seed.py`、`test_rules.py`、`test_signups.py`、`test_rebalance.py`、`test_reports.py`、`test_importer.py`、`test_app.py`、`test_http_e2e.py`：見第 9 節。
 - `tests/ui_smoke/run_ui_smoke.py`：瀏覽器冒煙測試的啟動程式，在程序內啟動伺服器（注入固定時鐘 `2026-12-14 09:00:00`），並以前景執行 `run.mjs`。
 - `tests/ui_smoke/run.mjs`：以 Playwright 執行的檢查腳本。見第 9 節。
 - `data/volunteers.json`、`shifts.json`、`attendance_nov.json`：示範資料（首次載入來源；每次啟動都會讀取前兩者與 `attendance_nov.json`）。
