@@ -7,7 +7,7 @@
 
 | 項目 | 結論 |
 |---|---|
-| 入口與框架 | Vercel 的 Python 執行環境接受 **任何 WSGI／ASGI 應用**，入口檔需有頂層 `app`（或 `application`）。不一定要用 Flask。 |
+| 入口與框架 | Vercel 的 Python 執行環境接受 **任何 WSGI／ASGI 應用**，入口檔需有頂層 `app`（或 `application`）。入口放在哪裡取決於有沒有偵測到框架：**有框架預設時**，根目錄的 `app.py` 可以是入口；**沒有框架時**（本專案沒有 Flask 等依賴），只有 `api/` 內的 `.py` 檔會成為函式，因此入口必須放在 `api/index.py`，由它再從根目錄的 `app.py` 匯入 `app`。不一定要用 Flask。 |
 | 建議架構 | 把現有 `http.server` 的處理邏輯改成**標準函式庫的 WSGI 應用**（零外部依賴），本機用 `wsgiref` 執行。理由見第 2 節。 |
 | 本機執行 | 保留，`python app.py` 照舊，不需要安裝任何套件。 |
 | 時區 | 必須明確使用 `Asia/Taipei`。現行程式用伺服器本地時間，在 Vercel（UTC）會差 8 小時。 |
@@ -19,7 +19,7 @@
 
 - 現有伺服器已經有經過兩輪安全審查的行為：Host 檢查、靜態檔案允許清單（防 UNC 與 Windows 保留名稱）、1 MB 請求上限、錯誤不洩漏內部資訊、角色強制。改寫成 Flask 等於重寫這些，風險比較高。
 - Flask 會讓「一個指令啟動、不需安裝」的本機需求失效（需要 `pip install`）。
-- Vercel 對 WSGI 應用不挑框架。標準函式庫寫成的 WSGI 可呼叫物件滿足入口要求。
+- Vercel 對 WSGI 應用不挑框架，但入口的位置取決於有沒有框架預設（見第 1 節）。沒有框架時，標準函式庫寫成的 WSGI 可呼叫物件必須放在 `api/` 內才會被執行。第一次實際部署（2026-12-08）失敗，原因就是只把它放在根目錄的 `app.py`。
 - 取捨：不使用框架就沒有現成的路由與測試工具，但本專案的路由只有 17 條（`vsched/routes.py` 的 `ROUTES`），已有自己的路由表。
 - 若日後要換成 Flask，路由處理函式（接收 `_Request`、回傳 `(status, payload)`）可以原封不動掛上去。
 
@@ -27,7 +27,7 @@
 
 | # | 問題 | 位置 | 後果 | 處理 |
 |---|---|---|---|---|
-| 1 | 入口缺少頂層 `app` | `app.py` 只有 `main()` | 部署失敗（你看到的錯誤） | 提供 WSGI `app` |
+| 1 | 入口位置錯誤：沒有框架預設時，只有 `api/` 內的 `.py` 會成為函式 | 改造前 `app.py` 只有 `main()`；改造後根目錄 `app.py` 有頂層 `app`，但不在 `api/` 內 | 第一次部署失敗：`[unused_function]`，`functions` 的 `app.py` 不匹配任何函式 | `api/index.py` 轉接殼；`vercel.json` 的 `functions` 與 `rewrites` 指向它 |
 | 2 | Host 檢查只允許 `localhost` 與 IP | `vsched/server.py` `_host_is_local` | 在 `*.vercel.app` 上**每個請求都回 403 `BAD_HOST`** | 新增環境變數 `VSCHED_ALLOWED_HOSTS`，並自動納入 `VERCEL_URL`、`VERCEL_BRANCH_URL`、`VERCEL_PROJECT_PRODUCTION_URL`；仍拒絕其他網域名稱（保留 DNS rebinding 防護） |
 | 3 | 時間用伺服器本地時間 | `vsched/db.py` `now_str()`、`server.py` 備份戳記 | UTC 與台北差 8 小時：「班別已開始」判斷、報名時間排序、遞補順序全部偏移 | `now_str()` 一律以 `Asia/Taipei` 取得 |
 | 4 | 資料庫預設在 `var/volunteer.db` | `app.py` `DEFAULT_DB` | 唯讀檔案系統，啟動即失敗 | 在 Vercel 上預設改用 `/tmp/volunteer.db`（僅展示用） |
@@ -131,7 +131,7 @@
 ## 7. 改造範圍（本次執行的部分，不含第 4 節）
 1. 把 `vsched/server.py` 的處理邏輯移到 WSGI 應用 `vsched/wsgi.py`（同一組路由、驗證、Host 檢查、靜態檔案、錯誤格式、狀態碼、標頭），`vsched/server.py` 保留 `make_server`／`run`／`--reset` 等本機啟動功能，改用 `wsgiref` 執行同一個 WSGI 應用。
 2. `app.py` 提供頂層 `app`，且 `import app` 不產生任何副作用（延遲初始化，避免測試與工具誤寫 `var/volunteer.db`）。
-3. `vercel.json`：函式打包 `static/**` 與 `data/**`，排除測試與文件；`requirements.txt`（目前無執行期依賴，檔內說明原因）；`.python-version`（3.12 以上）。
+3. `vercel.json`：函式為 `api/index.py`（轉接殼，匯出根目錄 `app.py` 的 `app`），`includeFiles` 為 `{app.py,vsched/**,static/**,data/**}`，排除測試與文件，並以 rewrite 把所有路徑導向 `/api/index`；`requirements.txt`（目前無執行期依賴，檔內說明原因）；`.python-version`（3.12 以上）。
 4. 環境變數：`VSCHED_DB`、`VSCHED_TZ`、`VSCHED_ALLOWED_HOSTS`、`VSCHED_DEMO_MODE`（Vercel 上自動啟用展示模式）。
 5. 時區改為 `Asia/Taipei`。
 6. 既有測試全部維持通過；新增 WSGI 層、時區、Host 白名單、Vercel 環境偵測的測試。
@@ -153,6 +153,9 @@
 - Host 白名單：`VERCEL_URL`、`VERCEL_BRANCH_URL`、`VERCEL_PROJECT_PRODUCTION_URL` 自動加入；自訂網域須列入 `VSCHED_ALLOWED_HOSTS`。仍拒絕其他網域名稱。
 - 展示模式：在 Vercel 上且未設 `DATABASE_URL` 時預設開啟。畫面顯示橫幅，`/api/identities` 回傳 `demo_mode`。
 - 部署檔：`vercel.json`、`requirements.txt`（只有註解，無執行期相依）、`.python-version`（3.12）、`.vercelignore`。
+- 入口：`api/index.py`（轉接殼，只從根目錄 `app.py` 匯入 `app` 並設定 `application`）。`vercel.json` 的 `functions` 指向它，`rewrites` 把所有路徑導向 `/api/index`。
+
+**第一次實際部署的結果（2026-12-08）**：第一次部署失敗，錯誤為 `Error: [unused_function] The pattern "app.py" defined in functions doesn't match any Serverless Functions inside the api directory.`。原因是沒有偵測到框架預設時，Vercel 只把 `api/` 內的 `.py` 檔當作函式（官方文件）。本專案沒有框架依賴，根目錄的 `app.py` 不是函式，設定中的 `"app.py"` 因此無法匹配。修正為新增 `api/index.py` 轉接殼，並把 `vercel.json` 的 `functions` 與 `rewrites` 改為指向它。仍未驗證：Vercel 交給函式的請求路徑、`includeFiles` 的打包結果、冷啟動。需要重新部署才能確認。細節見 `issues/2026-12-08-vercel-entrypoint-no-framework/`。
 - 隱私修正（F2.1）：志工取消報名時，回覆的 `promoted` 只含 `shift_id` 與 `status`，不再含被遞補者的姓名與編號。
 
 **等待你確認（尚未實作）**：
@@ -161,7 +164,7 @@
 - 安全審查 S2：在 Vercel 上拒絕以非展示模式執行的守門機制。建議併入遷移規格。
 
 **未驗證**（需要實際部署，或其他環境，本機無法確認）：
-- Vercel 是否把所有路徑送到 `app`（`vercel.json` 的 `rewrites` 目的地 `/app`）。
+- Vercel 交給 `api/index.py` 的 `PATH_INFO` 是原始路徑，還是 rewrite 的目的地 `/api/index`。
 - `includeFiles` 與 `excludeFiles` 對 Python 函式的實際行為，以及 `.vercelignore` 在 Git 整合建置中是否生效。
 - 空的 `requirements.txt` 是否被接受。
 - 平台如何組成 WSGI `environ`（`PATH_INFO`、底線標頭、重複標頭）。

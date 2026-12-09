@@ -7,6 +7,7 @@ issues/
 docs/
 .kiro/
 .tmp-verify/
+__pycache__/
 var/
 signups.csv
 *.pdf

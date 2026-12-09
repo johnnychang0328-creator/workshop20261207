@@ -138,3 +138,85 @@ Cycle 2 PASS (no Critical, no Warning). Suggestion accepted without change: `app
 
 **Task 7.2 issue records.** Written: `issues/2026-12-08-config-error-leaks-env-values/` (C5), `issues/2026-12-08-wsgi-connection-header-500/` (task 2.1), `issues/2026-12-08-cancel-reply-leaks-promoted-name/` (S5, F2.1). Not written, though the 7.2 accept criterion covers them: C1 (fixed in F1.2 after F1.1), W2 (`Server` header, fixed in F1.1) and W3 (test barrier timeouts, fixed in F1.1). The architect should decide whether to add them.
 
+
+## 2026-12-08 — Task F3.1: Vercel entry moved to `api/index.py` (Fix Group 3)
+
+**Context**: The first real deployment failed: `Error: [unused_function] The pattern "app.py" defined in functions doesn't match any Serverless Functions inside the api directory.` Entry 1.2 treated the root `app.py` as the entrypoint. That came from the framework-preset path, which this project does not use (no framework dependency).
+
+**Doc sources (read 2026-12-08, read-only)**:
+- https://vercel.com/docs/functions/runtimes/python/api-directory (`last_updated: 2026-08-12`):
+  - "Without a detected Python framework preset, each `.py` file inside `/api` becomes a separate Vercel Function. Vercel serves each function at its file path. For example, `api/index.py` serves `/api`, and `api/users.py` serves `/api/users`."
+  - "Each `.py` file must define one of these top-level names: `app` for an ASGI or WSGI application; `application` for a WSGI application; `handler` for a class that inherits from `BaseHTTPRequestHandler`."
+  - "A Python framework preset takes precedence over file-based functions."
+  - The configuration example uses the key `"api/**/*.py"` with `excludeFiles`.
+- https://vercel.com/docs/project-configuration/vercel-json (selective reads of "rewrites" and "includeFiles"; `last_updated` was not in the extract):
+  - `functions` key: "A glob pattern that matches the paths of the Vercel functions you would like to customize", with examples `api/*.js`, `api/**/*.ts`, `api/test.js`.
+  - `includeFiles`: "A glob pattern to match files that should be included in your Vercel Function. If you're using a Community Runtime, the behavior might vary."
+  - `excludeFiles`: the same wording, for exclusion.
+  - `maxDuration`: "Set an integer number of seconds between `1` and your plan's maximum limit."
+  - `framework`: "To select 'Other' as the Framework Preset, use `null`."
+  - `rewrites` examples: `{ "source": "/(.*)", "destination": "/index.html" }` (SPA) and `{ "source": "/resize/:width/:height", "destination": "/api/sharp" }` (function destination written as a URL path, no file extension).
+
+**Decision (files as shipped)**:
+1. `api/index.py` (new): re-export only. It inserts the repository root (computed from `__file__`) into `sys.path` if it is absent, then `from app import app` and `application = app`. It defines no function, class or `handler`, and there is no `api/__init__.py`.
+2. `vercel.json`: `functions` key `api/index.py` with the same `includeFiles`, `excludeFiles` and `maxDuration` 30. `rewrites`: `[{"source": "/(.*)", "destination": "/api/index"}]`. No `framework` key.
+3. `.vercelignore`: added `__pycache__/` (it was missing; `.gitignore` already had it). `api/`, `app.py`, `vsched/`, `static/`, `data/` are not ignored.
+
+**Relied on from the docs**: the file-path mapping (`api/index.py` is a Function), the `app`/`application` names for WSGI, the glob form of the `functions` key, the documented `includeFiles`/`excludeFiles` keys, and the rewrite destination written as a URL path (`/api/sharp`), which the shim follows with `/api/index`.
+
+**Not in the docs (UNVERIFIED, needs a real deployment)**:
+1. **`PATH_INFO` after the rewrite.** The docs do not say whether the Python adapter receives the original path (`/api/identities`) or the destination (`/api/index`). The rewrite is the only documented way to send every path to one file, so it is kept. If the destination is passed, every page returns 404 from the app. The test `test_api_index_is_not_a_route_of_the_app` pins the app side. Diagnostic: Runtime Logs show the status code, and `GET /api/identities` should return JSON. Nothing was added to `app.py` or the shim to cover this.
+2. **`includeFiles` / `excludeFiles` on a Python function.** The vercel-json page defines them generically. Its example applies `excludeFiles` to `api/**/*.py`, so the key is documented for Python functions. The docs do not say what `includeFiles` does for the entry file or for Python bundles.
+3. **Whether `app.py` and `vsched/` reach the bundle.** Neither page says how the bundle is built for `api/index.py`. The shim imports `app` normally, and the include list names only `static/**` and `data/**`. If the bundle holds only the entry file plus the include list, the first cold-start import fails with `ModuleNotFoundError`. The Python runtime page, which entry 1.2 quotes ("include all files from your project that are reachable at build time"), was not re-read in this task.
+4. **Rewrite precedence.** The docs do not say whether a rewrite applies before or after a filesystem match. The source `/(.*)` also matches `/api/index`. The docs do not say whether that re-enters the rewrite.
+5. **`framework`.** `framework: null` selects "Other". It is not added because the task allows it only when required. The dashboard preset must be "Other". The docs say a detected preset takes precedence over file-based functions, and they do not say how a root `app.py` without a framework dependency is treated under auto-detection.
+
+**Existing tests changed (listed per the global rule)**:
+- `tests/test_deploy_files.py`: `_runtime_files` now includes `api/index.py` (the shim is a runtime file); `_is_ignored_by_vercelignore` matches slash-free patterns against any path component (so `__pycache__/` covers `api/__pycache__/...`). Reason: the new contract and the new ignore rule.
+- `tests/test_deploy_files.py`: the functions, maxDuration, includeFiles, excludeFiles and rewrite tests use `api/index.py` and `/api/index` in place of `app.py` and `/app`. The include exemption uses `CODE_FILES` (`app.py`, `api/index.py`). Reason: the entry moved.
+- New tests in `tests/test_deploy_files.py`: `test_functions_key_names_an_existing_file_under_api`, `test_pycache_folders_are_ignored_at_any_depth`.
+- New file `tests/test_api_entry.py` (12 tests): `ShimContractTests` (4), `ImportFromForeignDirectoryTests` (4), `ImportHasNoSideEffectsTests` (1), `ServesThroughShimTests` (3).
+- No test in `app.py`, `vsched/`, `static/` or other test files changed.
+
+**Verification**:
+- `python -X utf8 -m unittest tests.test_deploy_files tests.test_api_entry -v` → 30 tests (18 deploy, 12 entry), OK.
+- `python -X utf8 -m unittest discover -s tests -t .` run twice → `Ran 566 tests`, `OK (skipped=3)` both times (552 before this task, plus 14 new).
+- `vercel.json` parses as JSON. `python -B -X utf8 -c "...import api.index..."` → `app is application`: True.
+- `api/` contains only `index.py`; no `api/__pycache__` after the test run.
+
+**Risk in how the bundle imports `app.py`**: the shim finds `app.py` because it inserts the root at `sys.path[0]`, so the root module wins over any installed package named `app`. This only works if Vercel bundles `app.py` and `vsched/` (open point 3). The import of `app` does no I/O (tested), and the database is created lazily on the first request under the path from `VSCHED_DB` or `/tmp` (entry 3.1).
+
+## 2026-12-08 — Task F3.3: runtime code listed explicitly in `includeFiles` (architect)
+
+**What**: `vercel.json` `functions["api/index.py"].includeFiles` is now `{app.py,vsched/**,static/**,data/**}`. It was `{static/**,data/**}`. `excludeFiles` and `maxDuration` are unchanged. The brace-glob form is the one the Python runtime page uses in its `excludeFiles` example.
+
+**Why**: `api/index.py` imports `app`, and `app.py` imports `vsched/`. Nothing in the docs fixes how the bundle follows an import from `api/` to a module outside `api/`. The Python runtime page says that by default a function "include[s] all files from your project that are reachable at build time". Whether the shim's import counts as reachable for Vercel's bundler is not documented. If it does not, the first cold start fails with `ModuleNotFoundError: app`. Listing the runtime code costs nothing and removes that doubt.
+
+**Status of the default-bundling behaviour**: still UNVERIFIED. Nothing in the docs confirms it, and no deployment has run since this change. The config no longer relies on it: `app.py` and `vsched/` are named in `includeFiles`, so the bundle should contain them with or without default reachability. A real deployment must confirm that the cold start imports `app`.
+
+**Checked**: `excludeFiles` (`tests/**,acceptance/**,tools/**,issues/**,docs/**,.kiro/**,.tmp-verify/**,var/**,**/__pycache__/**`) does not match `app.py`, `vsched/*.py`, `static/**` or `data/**`. The `**/__pycache__/**` entry matches bytecode only. `.vercelignore` does not ignore any of these paths either.
+
+**Tests** (`tests/test_deploy_files.py`): the include test now requires exactly `app.py`, `vsched/**`, `static/**`, `data/**`. New tests: `test_runtime_files_are_included_and_not_excluded_or_ignored` (replaces the earlier static/data/app test), `test_entry_shim_is_not_excluded_or_ignored`, `test_no_included_file_is_excluded` (walks the real tree), `test_include_files_do_not_match_personal_or_delivery_files` (walks the real tree), and `GlobMatcherTests` (3 tests) for the matcher the checks use. The repository walk uses `os.walk`, skips `.git`, `.tmp-verify`, `node_modules`, and also `__pycache__`. Skipping `__pycache__` is needed: `vsched/**` matches the bytecode that Python writes into `vsched/__pycache__/`, and `excludeFiles` removes that bytecode on purpose.
+
+## 2026-12-08 — Task F3.2: first real deployment failed, documentation of the fix
+
+**Failure**: the first real Vercel deployment failed at build time with `Error: [unused_function] The pattern "app.py" defined in functions doesn't match any Serverless Functions inside the api directory.`
+
+**Root cause**: Vercel's documentation (`https://vercel.com/docs/functions/runtimes/python/api-directory`, `last_updated: 2026-08-12`, read 2026-12-08): "Without a detected Python framework preset, each `.py` file inside `/api` becomes a separate Vercel Function." This project has no framework dependency, so no preset is detected. The root `app.py` is therefore not a function, and the `functions` key `"app.py"` matched nothing. Entries 1.2 and F3.1 had assumed that the root `app.py` is the entrypoint.
+
+**Fix**: F3.1 and F3.3 as recorded above. `api/index.py` re-exports `app` and `application` from the root `app.py`. `vercel.json` names `api/index.py` under `functions`, lists `{app.py,vsched/**,static/**,data/**}` in `includeFiles`, and rewrites `/(.*)` to `/api/index`. README sections 13.1, 13.3, 13.5 and 13.12, section 11, and `docs/vercel-deployment-analysis.md` sections 1, 2, 3 and 9 describe this structure.
+
+**Superseded**: the entry point `app.py` and the rewrite destination `/app` from entry 1.2 no longer apply. Entry 1.2 stays as written, as history.
+
+**Correction to the README**: README 13.1 and 13.5 had named the error `PYTHON_ENTRYPOINT_NOT_FOUND`. The deployment never printed that code. Both places now quote the error that was printed.
+
+**Lesson**: the assumption that the root `app.py` is the entrypoint was flagged UNVERIFIED, and that flag was correct. The wrong step was the source used to settle it. The Vercel page on entrypoint detection describes the mode with a framework preset. This project is in the other mode (no preset). The docs for the no-preset mode were not read before the design was written. In short, documentation for one mode (framework preset, entrypoint detection) was applied to another (no preset, only `api/` files).
+
+**Mitigation for next time**:
+1. Before relying on a platform page, identify the mode that the project is actually in, and check the page's precondition against the project state. For Vercel, that means checking whether `requirements.txt`, `pyproject.toml` or `Pipfile` name a framework.
+2. When a platform behaviour cannot be tested locally, prefer the documented mode that matches the actual project state. Write the chosen mode and its precondition in this file.
+3. Ask the user to run a first deployment early, with a diagnostic (here `/api/identities` and the README 13.5 table), so that one deployment shows which layer fails. Repository tests cannot catch a wrong platform mode. Only a deployment can.
+
+**Still UNVERIFIED** (no deployment has run since this change): the path that Vercel passes to the function after the rewrite (`/api/identities` or `/api/index`), `includeFiles` for Python functions, importing `app.py` and `vsched/` from the bundle, and the working directory for `static/` and `data/`. These are listed in README 13.12. The next deployment decides them.
+
+**Issue record**: `issues/2026-12-08-vercel-entrypoint-no-framework/` (report and summary).

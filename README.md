@@ -339,7 +339,7 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/api/signups `
 11. **日誌。** 程式在 Vercel 上不寫請求日誌。設定錯誤與例外的詳細內容在 Runtime Logs。Vercel 平台自己有請求日誌（路徑、狀態、來源位址），不在程式控制內。程式不記錄請求內容。
 12. **沒有流量限制。** 公開網址可能被大量呼叫，用掉函式時間與 `/tmp` 空間。可用 Vercel Firewall 規則與花費上限（依方案，未驗證）。
 13. **真實資料上線前的順序。** 先 Deployment Protection，再存取碼，再隊長密碼，必要時才做真實帳號（見 `docs/vercel-deployment-analysis.md` 第 5.2 節）。並且要先完成資料庫遷移（同文件第 4 節）。兩者都需要使用者確認並另開 spec。目前都**尚未實作**。
-14. **無法在本機驗證（UNVERIFIED）。** Vercel 是否把所有路徑送到函式（rewrite 到 `/app`）、`includeFiles` 是否打包 `static/` 與 `data/`、`.vercelignore` 是否適用於 Git 部署、空的 `requirements.txt` 是否被接受、`PATH_INFO` 與 `Host` 的實際內容、拒絕請求後的連線處理、冷啟動時間、HTTPS 與 HSTS 由平台提供。
+14. **無法在本機驗證（UNVERIFIED）。** Vercel 把 rewrite 之後的請求原始路徑交給 `api/index.py` 的方式（rewrite 目的地為 `/api/index`）、`includeFiles` 是否打包 `app.py`、`vsched/`、`static/` 與 `data/`、`.vercelignore` 是否適用於 Git 部署、空的 `requirements.txt` 是否被接受、`PATH_INFO` 與 `Host` 的實際內容、拒絕請求後的連線處理、冷啟動時間、HTTPS 與 HSTS 由平台提供。
 
 ### 報名截止規則的限制
 
@@ -379,7 +379,7 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/api/signups `
 python -X utf8 -m unittest discover -s tests -t .
 ```
 
-目前結果為 `Ran 552 tests`，最後一行為 `OK (skipped=3)`。3 項跳過都是時區測試：兩項需要 IANA 時區資料，一項需要 `tzset`（Windows 沒有）。各模組測試數如下。`acceptance/facts.json` 仍記錄 Vercel 改造之前的 296 項，見第 12 節。
+目前結果為 `Ran 572 tests`，最後一行為 `OK (skipped=3)`。3 項跳過都是時區測試：兩項需要 IANA 時區資料，一項需要 `tzset`（Windows 沒有）。各模組測試數如下。`acceptance/facts.json` 仍記錄 Vercel 改造之前的 296 項，見第 12 節。
 
 | 測試檔 | 測試數 | 涵蓋範圍 |
 |---|---|---|
@@ -393,7 +393,8 @@ python -X utf8 -m unittest discover -s tests -t .
 | `tests/test_app_entry.py` | 29 | `app.py` 的頂層 `app`、匯入時沒有檔案或資料庫存取、延遲建立、設定錯誤不洩漏設定值（`ConfigErrorLeakTests`）、透過真實伺服器的早期拒絕。 |
 | `tests/test_clock.py` | 21 | UTC 轉台北時間、跨日邊界、`VSCHED_TZ` 的選擇與預設、資料缺漏時的固定 UTC+8 退路、無效或其他缺漏時區的設定錯誤。 |
 | `tests/test_config.py` | 52 | 環境變數解析、Host 允許清單的正規化與拒絕規則、展示模式的預設與覆寫、`DATABASE_URL` 守門、原因代碼。 |
-| `tests/test_deploy_files.py` | 16 | `vercel.json`、`requirements.txt`、`.python-version`、`.vercelignore` 的內容與必要條目。 |
+| `tests/test_deploy_files.py` | 24 | `vercel.json` 的鍵名與值（`functions` 指向 `api/index.py`、`includeFiles` 含 `app.py`、`vsched/`、`static/`、`data/`、rewrite 指向 `/api/index`）、`requirements.txt`、`.python-version`、`.vercelignore` 的內容與必要條目；打包範圍與忽略規則是否互相衝突，逐一檢查實際的檔案樹。 |
+| `tests/test_api_entry.py` | 12 | `api/index.py` 轉接殼：從其他工作目錄匯入、只匯出 `app` 與 `application`、匯入沒有副作用、`api/` 內只有一個 `.py` 檔、經由轉接殼的端對端請求。 |
 | `tests/test_privacy.py` | 15 | 志工取消報名的回覆不含被遞補者的姓名與編號，各志工可達路由的回應不含其他志工的識別資料。 |
 | `tests/test_routes_host.py` | 16 | Host 判斷：`localhost` 與 IP 位址、允許清單、大小寫、埠號、結尾的點，以及沒有萬用字元或後綴比對。 |
 | `tests/test_wsgi.py` | 47 | WSGI 應用：角色矩陣（401、403）、Host 先於身分檢查、請求大小限制、錯誤格式、根路徑。 |
@@ -403,7 +404,7 @@ python -X utf8 -m unittest discover -s tests -t .
 | `tests/test_http_e2e.py` | 39 | HTTP 介面、身分、開始時間（409 `SHIFT_STARTED`）、`ended` 欄位、未知志工的時數 JSON 與 CSV、靜態檔案路徑、Host 檢查、請求大小限制、匯出。 |
 | `tests/test_acceptance_builder.py` | 55 | 驗收資料包的建置器：程式碼擷取與符號解析、路徑防護、HTML 跳脫、圖號與缺圖註記、欄寬計算、`--check` 結束碼。 |
 | `tests/test_facts_guard.py` | 17 | `facts.json` 新鮮度檢查（測試總數、各模組數、狀態與缺檔）與擷取流程只在測試通過時寫入。 |
-| 合計 | 552 | 與套件輸出相同（`Ran 552 tests`）。 |
+| 合計 | 572 | 與套件輸出相同（`Ran 572 tests`）。 |
 
 HTTP 測試會在測試程序內以 `vsched.server.make_server`（埠號 0，綁定 127.0.0.1）啟動伺服器，並在執行緒中服務請求。測試不會執行 `app.py`，也不會開啟瀏覽器。測試使用暫存資料夾，不會寫入 `var/`。
 
@@ -502,7 +503,7 @@ Remove-Item -Recurse -Force .tmp-verify\node_modules
 
 ## 11. 模組對照
 
-- `app.py`：命令列入口與 WSGI 入口。頂層 `app`（同 `application`）是延遲初始化的 WSGI 可呼叫物件：第一個請求時從環境變數建立應用，失敗的建立不快取。命令列負責解析參數、檢查設定、呼叫伺服器、處理 `--reset` 與啟動失敗的訊息。
+- `app.py`：命令列入口與 WSGI 入口。頂層 `app`（同 `application`）是延遲初始化的 WSGI 可呼叫物件：第一個請求時從環境變數建立應用，失敗的建立不快取。命令列負責解析參數、檢查設定、呼叫伺服器、處理 `--reset` 與啟動失敗的訊息。在 Vercel 上，函式是 `api/index.py`，它再匯入這裡的 `app`。
 - `vsched/__init__.py`：套件說明。
 - `vsched/db.py`：SQLite 連線（外鍵、WAL、忙碌等待 5 秒）、資料表定義（含 `attendance_unknown`，存放名冊外志工的出勤）、交易包裝 `tx`、`now_str`（委派給 `vsched/clock.py`）。
 - `vsched/errors.py`：`RuleError`，業務錯誤的代碼、訊息與 HTTP 狀態。
@@ -522,14 +523,15 @@ Remove-Item -Recurse -Force .tmp-verify\node_modules
 - `static/style.css`：樣式。
 - `tests/__init__.py`：測試套件說明。
 - `tests/helpers.py`：建立測試資料庫與測試班別、志工的輔助函式，以及固定時鐘 `fixed_clock()`（`FIXED_NOW = 2026-12-08 10:00:00`）。
-- `tests/test_seed.py`、`test_rules.py`、`test_signups.py`、`test_rebalance.py`、`test_reports.py`、`test_importer.py`、`test_app.py`、`test_http_e2e.py`、`test_acceptance_builder.py`、`test_facts_guard.py`、`test_app_entry.py`、`test_clock.py`、`test_config.py`、`test_deploy_files.py`、`test_privacy.py`、`test_routes_host.py`、`test_wsgi.py`、`test_wsgi_paths.py`、`test_wsgi_runtime.py`、`test_wsgi_wsgiref.py`：見第 9 節。
+- `tests/test_seed.py`、`test_rules.py`、`test_signups.py`、`test_rebalance.py`、`test_reports.py`、`test_importer.py`、`test_app.py`、`test_http_e2e.py`、`test_acceptance_builder.py`、`test_facts_guard.py`、`test_app_entry.py`、`test_api_entry.py`、`test_clock.py`、`test_config.py`、`test_deploy_files.py`、`test_privacy.py`、`test_routes_host.py`、`test_wsgi.py`、`test_wsgi_paths.py`、`test_wsgi_runtime.py`、`test_wsgi_wsgiref.py`：見第 9 節。
 - `tests/ui_smoke/run_ui_smoke.py`：瀏覽器冒煙測試的啟動程式，在程序內啟動伺服器（注入固定時鐘 `2026-12-14 09:00:00`），並以前景執行 `run.mjs`。
 - `tests/ui_smoke/run.mjs`：以 Playwright 執行的檢查腳本。見第 9 節。
 - `data/volunteers.json`、`shifts.json`、`attendance_nov.json`：示範資料（首次載入來源；每次啟動都會讀取前兩者與 `attendance_nov.json`）。
 - `data/paper_signups.csv`：紙本報名示範檔。
 - `docs/tech.md`：SDK 與資料檔的研究紀錄。
 - `docs/vercel-deployment-analysis.md`：Vercel 部署分析（平台事實、SQLite 評估與遷移提案、身分與個資檢查，第 9 節為實作狀態）。
-- `vercel.json`：Vercel 函式設定。`functions` 指定 `app.py` 的 `includeFiles`（`static/**`、`data/**`）與 `excludeFiles`；`rewrites` 把所有路徑導向 `/app`。
+- `api/index.py`：Vercel 的函式入口，`api/` 內唯一的 `.py` 檔。它從根目錄的 `app.py` 匯入 `app` 並設定 `application = app`，沒有其他邏輯。`api/` 內不可再放 `.py` 檔，否則每個檔都會變成一個函式。
+- `vercel.json`：Vercel 函式設定。`functions` 的鍵為 `api/index.py`，`includeFiles` 為 `{app.py,vsched/**,static/**,data/**}`，`excludeFiles` 排除測試、文件與私有資料，`maxDuration` 為 30；`rewrites` 把所有路徑（`/(.*)`）導向 `/api/index`。
 - `.vercelignore`：部署時排除的私有與交付檔案（`tests/`、`docs/`、`acceptance/`、`signups.csv` 等）。
 - `requirements.txt`：只有註解，沒有執行期相依套件。
 - `.python-version`：`3.12`。
@@ -610,14 +612,19 @@ node tools/acceptance/audit_selftest.mjs
 
 ### 版本狀態（Vercel 改造之後）
 
-交付的 PDF 是 commit `09e31d7` 的快照，當時的測試總數為 296（Vercel 改造之前）。目前的測試總數為 552。`python -X utf8 tools/acceptance/build_pdfs.py` 會拒絕建置，直到 `python -X utf8 tools/acceptance/run_capture.py` 重新產生 `acceptance/facts.json`。只有需要讓交付文件反映新版本時才重新產生。本次改造沒有重新產生。
+交付的 PDF 是 commit `09e31d7` 的快照，當時的測試總數為 296（Vercel 改造之前）。目前的測試總數為 572。`python -X utf8 tools/acceptance/build_pdfs.py` 會拒絕建置，直到 `python -X utf8 tools/acceptance/run_capture.py` 重新產生 `acceptance/facts.json`。只有需要讓交付文件反映新版本時才重新產生。本次改造沒有重新產生。
 
 ## 13. 部署到 Vercel
 
 ### 13.1 這次改了什麼、為什麼
 
-- Vercel 部署失敗，錯誤為 `PYTHON_ENTRYPOINT_NOT_FOUND`：`app.py` 沒有頂層的 `app` 變數。
-- 處理方式：把原本 `http.server` 的請求處理改寫成標準函式庫的 WSGI 應用（`vsched/wsgi.py`）。`app.py` 提供頂層 `app`（同 `application`）。
+- 第一次實際部署失敗，錯誤為 `Error: [unused_function] The pattern "app.py" defined in functions doesn't match any Serverless Functions inside the api directory.`。
+- 原因：Vercel 的 Python 執行環境有兩種入口方式。偵測到框架（例如 Flask）時，入口是根目錄的 `app.py`。沒有偵測到框架時，只有 `api/` 內的每個 `.py` 檔會成為一個函式（官方文件：「Without a detected Python framework preset, each `.py` file inside `/api` becomes a separate Vercel Function.」）。本專案沒有框架依賴，所以根目錄的 `app.py` 不會成為函式。
+- 目前的結構：
+  - `api/index.py`：18 行的轉接殼，只從根目錄的 `app.py` 匯入 `app`（同 `application`）。它是唯一的函式，負責所有請求。
+  - `vercel.json`：`functions` 設定 `api/index.py` 的打包範圍；`rewrites` 把所有路徑（`/(.*)`）導向 `/api/index`。
+  - `app.py`：本機入口（`python app.py`），也保存真正的程式。WSGI 應用本身在 `vsched/wsgi.py`。
+- 把原本 `http.server` 的請求處理改寫成標準函式庫的 WSGI 應用（`vsched/wsgi.py`），是為了部署。這個改寫與框架無關。
 - 不使用 Flask。原因有兩個：(1) 不重寫已通過兩輪安全審查的請求處理（Host 檢查、靜態檔案允許清單、1 MB 上限、錯誤不洩漏內部資訊、角色強制）；(2) 本機仍然不需安裝套件，一個指令就能啟動。
 - 前端、API 路徑與業務規則不變。對外可見的差異如下：
   - `/api/identities` 多了 `demo_mode` 欄位。展示模式時，畫面頂端顯示橫幅。
@@ -639,12 +646,12 @@ node tools/acceptance/audit_selftest.mjs
 
 ### 13.3 步驟
 
-1. **準備 repo。** 把專案推到 GitHub、GitLab 或 Bitbucket 的私有儲存庫。確認根目錄有 `vercel.json`、`requirements.txt`、`.python-version`、`.vercelignore`。
-2. **在 Vercel 匯入專案。** 儀表板選 Add New → Project，匯入該 repo。Framework Preset 選 **Other**。Root Directory 為專案根目錄。Build Command 與 Output Directory 留空。不要新增 `public/` 資料夾。
+1. **準備 repo。** 把專案推到 GitHub、GitLab 或 Bitbucket 的私有儲存庫。確認根目錄有 `vercel.json`、`requirements.txt`、`.python-version`、`.vercelignore`，以及 `api/index.py`。
+2. **在 Vercel 匯入專案。** 儀表板選 Add New → Project，匯入該 repo。Framework Preset 選 **Other**，不要選 Flask、FastAPI 或其他框架：`api/index.py` 與 `vercel.json` 的 rewrite 是為「沒有框架」設計的。函式是 `api/index.py`，不是根目錄的 `app.py`。Root Directory 為專案根目錄。Build Command 與 Output Directory 留空。不要新增 `public/` 資料夾。
 3. **設定環境變數並部署。** 依第 13.4 節設定變數（Project Settings → Environment Variables），然後按 Deploy。
-4. **部署後檢查清單：**
+4. **部署後檢查清單（第一項必做）：**
+   - **第一項，診斷。** 開啟 `https://<你的網址>/api/identities`。預期 HTTP 200 的 JSON，內容含 `"demo_mode": true` 與 30 位志工。若結果不符，依第 13.5 節的診斷表處理，之後的項目先不要檢查。
    - 開啟網址，看到志工畫面與展示模式橫幅（文字為「⚠ 展示模式：資料不會長期保存，請勿輸入真實個資」）。
-   - 開啟 `https://<你的網址>/api/identities`，回應為 HTTP 200，內容含 `"demo_mode": true`。
    - 在身分選單選「隊長」，總覽可以載入。
    - 以志工 V001 報名一個開放中的班別，報名成功。
    - 時間為台北時間：班別的「已結束」狀態要與台北時間的 08:30（上午）與 13:30（下午）一致。
@@ -689,16 +696,25 @@ Vercel 系統變數 `VERCEL`、`VERCEL_URL`、`VERCEL_BRANCH_URL`、`VERCEL_PROJ
 
 ### 13.5 部署後失敗或打不開時
 
-先看 Vercel 專案的 Runtime Logs。
+先做以下診斷。每一步只需要開啟瀏覽器或看 Vercel 的日誌。依順序檢查，一次部署就能判斷問題在哪一層。
 
-- **404 或空白頁。** `vercel.json` 的 `rewrites` 把所有路徑導向 `/app`。這是依文件類推的寫法，**未經實際部署驗證**。替代做法（擇一）：
-  - 在 `pyproject.toml` 加入 `[tool.vercel]` 區段，設定 `entrypoint = "app:app"`。這是 Vercel 官方文件記載的設定（2026-12-08 查閱）。本專案目前沒有 `pyproject.toml`，需要時再新增。
-  - 或把 `vercel.json` 的 `destination` 改為 `/app.py`。
-- **`PYTHON_ENTRYPOINT_NOT_FOUND` 仍出現。** 確認 `app.py` 在專案根目錄，並且有頂層 `app`。在本機可執行 `python -X utf8 -c "import app; print(app.app)"` 檢查。
-- **403 `BAD_HOST`。** 你使用的網域沒有列在 `VSCHED_ALLOWED_HOSTS`。自訂網域與 `www.` 都要列出。這個回應的訊息提到 localhost，對 Vercel 上的自訂網域並不準確。
-- **500 `CONFIG`。** 看 `detail.reason`（第 13.4 節），再看 Runtime Logs 的完整訊息。
+1. **開啟 `https://<你的網址>/api/identities`。** 預期 HTTP 200 的 JSON，內容含 `"demo_mode": true` 與 30 位志工。這代表函式已執行、載入了 `app.py` 與 `vsched/`，並且收到原始路徑。之後開啟 `/` 即可。
+2. **回應是 404，內容是應用的 JSON `{"error": {"code": "NOT_FOUND", ...}}`。** 代表函式有執行，但轉接層把 rewrite 的目的地 `/api/index` 當成請求路徑傳給應用，而應用不認得 `/api/index`。這是第 13.12 節第 1 點的未驗證項目。這需要修改程式碼，不是設定問題，請把結果告訴維護者。**不要隨意修改 `vercel.json` 試錯。**
+3. **回應是 Vercel 的 404 HTML 頁面（不是 JSON）。** 代表 rewrite 或函式沒有部署成功。檢查三件事：(a) Build Logs 是否出現 `unused_function` 錯誤（第一次部署就是這個錯誤，見第 13.1 節）；(b) 儲存庫中是否有 `api/index.py`，且沒有被 `.gitignore` 或 `.vercelignore` 忽略；(c) Framework Preset 是否為 **Other**。
+4. **回應是 500，且 Runtime Logs 有 `ModuleNotFoundError: No module named 'app'`（或 `vsched`）。** 代表打包結果沒有包含根目錄的程式（未驗證）。`vercel.json` 的 `includeFiles` 應為 `{app.py,vsched/**,static/**,data/**}`。把該段日誌寄給維護者。
+5. **回應是 500 JSON `{"error": {"code": "CONFIG", ...}}`。** 看 `detail.reason`，依第 13.4 節處理。
+6. **回應是 403 `BAD_HOST`。** 網域沒有列在 `VSCHED_ALLOWED_HOSTS`，見第 13.4 節。這個回應的訊息提到 localhost，對 Vercel 上的自訂網域並不準確。
+7. **頁面打得開，但沒有樣式，或出現找不到檔案的錯誤。** `static/` 或 `data/` 沒有被打包（未驗證）。檢查 `includeFiles` 是否含 `static/**` 與 `data/**`。
+
+**遇到失敗時，請提供以下紀錄：**
+
+- **Build Logs 的開頭幾行**，從 `Cloning` 或 `Running build` 那一段開始。出錯的行的格式與第一次部署相同，以 `Error:` 開頭。
+- **Runtime Logs 中該次請求的錯誤行**，包括 traceback 的最後幾行（例如 `ModuleNotFoundError`，或 `INTERNAL` 的 traceback）。
+- 你開啟的網址、HTTP 狀態碼，以及回應是 JSON 還是 HTML。
+
+其他狀況：
+
 - **500 `INTERNAL`（系統發生錯誤）。** Runtime Logs 有 traceback。
-- **找不到靜態檔案或資料檔（`ENOENT`）。** 確認 `vercel.json` 的 `includeFiles` 含 `static/**` 與 `data/**`。`includeFiles` 對 Python 函式的實際行為尚未驗證。
 
 ### 13.6 展示模式的限制
 
@@ -766,7 +782,7 @@ Vercel 系統變數 `VERCEL`、`VERCEL_URL`、`VERCEL_BRANCH_URL`、`VERCEL_PROJ
 python -X utf8 -m unittest discover -s tests -t .
 ```
 
-- 結果：`Ran 552 tests`，`OK (skipped=3)`。3 項跳過都是時區測試：兩項需要 IANA 時區資料，一項需要 `tzset`。
+- 結果：`Ran 572 tests`，`OK (skipped=3)`。3 項跳過都是時區測試：兩項需要 IANA 時區資料，一項需要 `tzset`。
 - 瀏覽器驗收測試（冒煙測試）：11 個檢查項目（含 6a、6b），10 項通過、0 項失敗、6b 略過。執行方式見第 9 節。
 - 各模組的測試數見第 9 節。
 
@@ -774,17 +790,19 @@ python -X utf8 -m unittest discover -s tests -t .
 
 以下項目在本機無法確認，需要實際部署或其他環境：
 
-1. Vercel 對沒有框架依賴的純 WSGI 應用的偵測與路由，包括 `rewrites` 的目的地 `/app`。
-2. `includeFiles` 與 `excludeFiles` 對 Python 函式的實際行為。
-3. `.vercelignore` 在 Git 整合建置中是否生效。
-4. 只有註解的 `requirements.txt` 是否被接受。
-5. 平台如何組成 WSGI `environ`：`PATH_INFO` 對 `GET /` 是 `/` 還是空字串（程式兩者都當作根目錄）、底線標頭（`X_Role`）、重複標頭，以及拒絕請求後未讀取內容時，連線是否重用。
-6. Python 3.12 執行環境。本機只有 3.14.6，程式以讀碼與語法檢查確認相容性，未在 3.12 實際執行。
-7. 真實 `Asia/Taipei` 時區資料。本機只跑了固定 UTC+8 退路，3 項時區測試因此略過。建議在 Linux 或 CI 上執行。
-8. 冷啟動時間。
-9. Deployment Protection 在你的方案上的可用性。
-10. HTTPS 與 HSTS 由平台提供。本機未驗證。
-11. 平台的請求日誌、請求大小限制，以及 `maxDuration`（30 秒）的實際行為。
-12. 13.5 節中 `pyproject.toml` 的備援設定。未加入，也未驗證。
-13. `VERCEL_PROJECT_PRODUCTION_URL` 是否就是你的自訂網域。
-14. 命令列部署（13.3 節第 5 點）與本機模擬（13.10 節）都未執行過。
+1. 平台如何把請求交給 `api/index.py`。`vercel.json` 的 rewrite 之後，應用收到的 `PATH_INFO` 是原始路徑（例如 `/api/identities`），還是 rewrite 的目的地（`/api/index`）。文件沒有說明。若是後者，每個頁面都會回 404（見第 13.5 節第 2 點）。
+2. `includeFiles` 與 `excludeFiles` 對 Python 函式的實際行為。文件以通用方式定義這兩個鍵。本專案的 `includeFiles` 列出 `app.py`、`vsched/**`、`static/**`、`data/**`，`excludeFiles` 排除測試、文件與私有資料。
+3. `api/index.py` 從根目錄匯入 `app.py` 與 `vsched/` 在打包後是否可行。匯入路徑由轉接殼把根目錄加入 `sys.path` 來決定。失敗時會出現 `ModuleNotFoundError`（見第 13.5 節第 4 點）。
+4. 函式的工作目錄。文件說明為專案根目錄，程式以相對路徑開啟 `static/` 與 `data/`，尚未在 Vercel 上確認。
+5. `.vercelignore` 在 Git 整合建置中是否生效。
+6. 平台組成 WSGI `environ` 的方式：`GET /` 的 `PATH_INFO` 是 `/` 還是空字串（程式兩者都當作根目錄）；底線標頭（`X_Role` 與 `X-Role` 在 `environ` 中是同一個鍵）；重複標頭。
+7. 拒絕請求（403、413、400）後未讀取的請求內容，平台是否重用連線。
+8. 只有註解的 `requirements.txt` 是否被接受。
+9. Python 3.12 執行環境。本機只有 3.14.6，程式以讀碼與語法檢查確認相容性，未在 3.12 實際執行。
+10. 真實 `Asia/Taipei` 時區資料。本機只跑了固定 UTC+8 退路，3 項時區測試因此略過。建議在 Linux 或 CI 上執行。
+11. 冷啟動時間。
+12. Deployment Protection 在你的方案上的可用性。
+13. HTTPS 與 HSTS 由平台提供。本機未驗證。
+14. 平台的請求日誌、請求大小限制，以及 `maxDuration`（30 秒）的實際行為。
+15. `VERCEL_PROJECT_PRODUCTION_URL` 是否就是你的自訂網域。
+16. 命令列部署（13.3 節第 5 點）與本機模擬（13.10 節）都未執行過。
